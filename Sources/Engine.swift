@@ -12,13 +12,7 @@ enum Engine {
     /// 计算最终输出路径，自动避让同名文件。
     static func destinationURL(for source: URL, ext: String, in directory: URL) -> URL {
         let base = source.deletingPathExtension().lastPathComponent
-        var candidate = directory.appendingPathComponent("\(base).\(ext)")
-        var index = 2
-        while FileManager.default.fileExists(atPath: candidate.path) {
-            candidate = directory.appendingPathComponent("\(base) \(index).\(ext)")
-            index += 1
-        }
-        return candidate
+        return OutputNaming.available(in: directory, base: base, ext: ext)
     }
 
     /// 执行一次转换，返回输出文件 URL。
@@ -33,10 +27,11 @@ enum Engine {
         try cancellation?.check()
         let ext = FormatCatalog.actualExtension(for: format, source: source)
         // 压缩包转 ZIP 是「外层打包」，文件名保留原扩展名，避免被当成重新压缩
+        let kind = FormatCatalog.kind(of: source)
         let destination: URL
-        if FormatCatalog.kind(of: source) == .archive, format.ext == "zip" {
+        if kind == .archive, format.ext == "zip" {
             destination = wrappedZipDestination(for: source, in: directory)
-        } else if FormatCatalog.kind(of: source) == .archive {
+        } else if kind == .archive {
             // 解压出文件夹、重新打包：都以去掉压缩扩展名后的名字命名（x.tar.gz → x）
             let base = archiveBaseName(source)
             destination = directory.appendingPathComponent(ext.isEmpty ? base : "\(base).\(ext)")
@@ -54,9 +49,9 @@ enum Engine {
         // 所以在暂存目录里放一个带正确扩展名的符号链接当输入。输出名仍沿用原文件名。
         var input = source
         let detected = FormatCatalog.effectiveExtension(of: source)
-        if FormatCatalog.kind(of: source) != .archive, FormatCatalog.kind(of: source) != .unknown,
+        if kind != .archive, kind != .unknown,
            source.pathExtension.lowercased() != detected {
-            let link = staging.appendingPathComponent("input.\(detected)")
+            let link = staging.appendingPathComponent("input-\(UUID().uuidString).\(detected)")
             if (try? FileManager.default.createSymbolicLink(at: link, withDestinationURL: source)) != nil {
                 input = link
             }
@@ -69,7 +64,7 @@ enum Engine {
             var target = destination
             // ImageIO/CoreImage 等同步系统调用只能在调用前后协作停止。
             // 子进程则继承本线程 token，取消时终止本次 Process。
-            switch FormatCatalog.kind(of: source) {
+            switch kind {
             case .image where FormatCatalog.animatedOnlyImageExts.contains(ext):
                 // 动图转视频交给 ffmpeg，参数与视频转 MP4/WebM 相同
                 guard let media = FormatCatalog.medias.first(where: { $0.ext == ext }) else {
@@ -137,14 +132,7 @@ enum Engine {
 
     /// 06-归档.tar → 06-归档.tar.zip
     static func wrappedZipDestination(for source: URL, in directory: URL) -> URL {
-        let base = source.lastPathComponent
-        var candidate = directory.appendingPathComponent("\(base).zip")
-        var index = 2
-        while FileManager.default.fileExists(atPath: candidate.path) {
-            candidate = directory.appendingPathComponent("\(base) \(index).zip")
-            index += 1
-        }
-        return candidate
+        OutputNaming.available(in: directory, base: source.lastPathComponent, ext: "zip")
     }
 
     // MARK: 压缩包

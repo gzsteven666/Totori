@@ -185,7 +185,7 @@ struct CropEditorView: View {
                 .foregroundStyle(.secondary)
 
             GeometryReader { geo in
-                let fitted = fittedRect(in: geo.size)
+                let fitted = EditorGeometry.fittedRect(model.image.size, in: geo.size)
                 ZStack(alignment: .topLeading) {
                     Image(nsImage: model.image)
                         .resizable()
@@ -228,7 +228,8 @@ struct CropEditorView: View {
                         .onChanged { value in
                             let start = dragStart ?? value.startLocation
                             dragStart = start
-                            model.selection = normalized(from: start, to: value.location, in: fitted)
+                            model.selection = EditorGeometry.normalized(from: start, to: value.location, in: fitted,
+                                                                          minimum: 0.02, fallback: model.selection)
                         }
                         .onEnded { _ in dragStart = nil }
                 )
@@ -274,9 +275,11 @@ struct CropEditorView: View {
         .tint(Palette.brand)
         .background(Palette.surface)
     }
+}
 
-    private func fittedRect(in size: CGSize) -> CGRect {
-        let imageSize = model.image.size
+/// 裁剪与涂黑共用的画布坐标变换。
+enum EditorGeometry {
+    static func fittedRect(_ imageSize: CGSize, in size: CGSize) -> CGRect {
         guard imageSize.width > 0, imageSize.height > 0 else { return .zero }
         let scale = min(size.width / imageSize.width, size.height / imageSize.height)
         let width = imageSize.width * scale
@@ -285,16 +288,19 @@ struct CropEditorView: View {
                       width: width, height: height)
     }
 
-    private func normalized(from start: CGPoint, to end: CGPoint, in rect: CGRect) -> CGRect {
-        guard rect.width > 0, rect.height > 0 else { return model.selection }
-        let x0 = min(start.x, end.x), x1 = max(start.x, end.x)
-        let y0 = min(start.y, end.y), y1 = max(start.y, end.y)
-        let nx0 = max(0, (x0 - rect.minX) / rect.width)
-        let nx1 = min(1, (x1 - rect.minX) / rect.width)
-        let ny0 = max(0, (y0 - rect.minY) / rect.height)
-        let ny1 = min(1, (y1 - rect.minY) / rect.height)
-        let width = max(0.02, nx1 - nx0)
-        let height = max(0.02, ny1 - ny0)
-        return CGRect(x: nx0, y: ny0, width: width, height: height)
+    static func normalizePoint(_ point: CGPoint, in rect: CGRect) -> CGPoint {
+        guard rect.width > 0, rect.height > 0 else { return .zero }
+        return CGPoint(x: max(0, min(1, (point.x - rect.minX) / rect.width)),
+                       y: max(0, min(1, (point.y - rect.minY) / rect.height)))
+    }
+
+    static func normalized(from start: CGPoint, to end: CGPoint, in rect: CGRect,
+                           minimum: CGFloat = 0, fallback: CGRect = .zero) -> CGRect {
+        guard rect.width > 0, rect.height > 0 else { return fallback }
+        let a = normalizePoint(start, in: rect)
+        let b = normalizePoint(end, in: rect)
+        let w = max(minimum, abs(a.x - b.x))
+        let h = max(minimum, abs(a.y - b.y))
+        return CGRect(x: min(a.x, b.x, 1 - w), y: min(a.y, b.y, 1 - h), width: w, height: h)
     }
 }

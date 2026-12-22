@@ -144,7 +144,11 @@ extension Engine {
         var pixels = image
         if orientation != 1 {
             let oriented = CIImage(cgImage: image).oriented(forExifOrientation: Int32(orientation))
-            guard let baked = CIContext(options: nil).createCGImage(oriented, from: oriented.extent) else {
+            // 默认输出会把旋转后的高位深图片降到 8 位，也可能改掉广色域。
+            let space = image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil }
+            let format: CIFormat = image.bitsPerComponent > 8 ? .RGBA16 : .RGBA8
+            guard let baked = CIContext(options: nil).createCGImage(oriented, from: oriented.extent,
+                                                                     format: format, colorSpace: space) else {
                 return nil
             }
             pixels = baked

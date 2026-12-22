@@ -5,6 +5,10 @@ import SwiftUI
 
 @MainActor
 final class FanController {
+    static func acceptsDrag(idle: Int, current: Int, urls: @autoclosure () -> [URL]) -> Bool {
+        idle != current && !urls().isEmpty
+    }
+
     static let shared = FanController()
 
     let model = FanModel()
@@ -152,7 +156,7 @@ final class FanController {
         // 如果只看「修饰键 + 按住鼠标 + 移动」，在 Excel 里按 ⌘ 拖选多列这类普通操作也会弹出花瓣，
         // 松手时还会对残留的旧文件执行落点上的动作（例如打包 ZIP）。
         // 条件不满足时保持锚点，之后每次移动都会再检查一次，所以拖动稍后才开始也能呼出。
-        guard NSPasteboard(name: .drag).changeCount != idleDragChangeCount, !dragURLs().isEmpty else { return }
+        guard Self.acceptsDrag(idle: idleDragChangeCount, current: NSPasteboard(name: .drag).changeCount, urls: dragURLs()) else { return }
         present(mode: wheel, at: anchor)
     }
 

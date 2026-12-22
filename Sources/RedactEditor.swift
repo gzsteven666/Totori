@@ -62,11 +62,6 @@ final class RedactModel: ObservableObject {
         self.image = image
     }
 
-    var pixelSize: CGSize {
-        guard let rep = image.representations.first else { return image.size }
-        return CGSize(width: rep.pixelsWide, height: rep.pixelsHigh)
-    }
-
     var canUndo: Bool { mode == .brush ? !strokes.isEmpty : !rects.isEmpty }
 
     func undo() {
@@ -149,7 +144,7 @@ struct RedactEditorView: View {
     var body: some View {
         VStack(spacing: 10) {
             GeometryReader { geo in
-                let fitted = fittedRect(in: geo.size)
+                let fitted = EditorGeometry.fittedRect(model.image.size, in: geo.size)
                 ZStack(alignment: .topLeading) {
                     Image(nsImage: model.image)
                         .resizable()
@@ -189,12 +184,12 @@ struct RedactEditorView: View {
                             if model.mode == .redact {
                                 let start = dragStart ?? value.startLocation
                                 dragStart = start
-                                model.draft = normalized(from: start, to: value.location, in: fitted)
+                                model.draft = EditorGeometry.normalized(from: start, to: value.location, in: fitted)
                             } else {
                                 if model.currentStroke.isEmpty {
-                                    model.currentStroke.append(normalizePoint(value.startLocation, in: fitted))
+                                    model.currentStroke.append(EditorGeometry.normalizePoint(value.startLocation, in: fitted))
                                 }
-                                let point = normalizePoint(value.location, in: fitted)
+                                let point = EditorGeometry.normalizePoint(value.location, in: fitted)
                                 if model.currentStroke.last != point { model.currentStroke.append(point) }
                             }
                         }
@@ -202,16 +197,16 @@ struct RedactEditorView: View {
                             if model.mode == .redact {
                                 let start = dragStart ?? value.startLocation
                                 dragStart = nil
-                                let rect = normalized(from: start, to: value.location, in: fitted)
+                                let rect = EditorGeometry.normalized(from: start, to: value.location, in: fitted)
                                 model.draft = nil
                                 if rect.width > 0.01 && rect.height > 0.01 {
                                     model.rects.append(rect)
                                 }
                             } else {
                                 if model.currentStroke.isEmpty {
-                                    model.currentStroke.append(normalizePoint(value.startLocation, in: fitted))
+                                    model.currentStroke.append(EditorGeometry.normalizePoint(value.startLocation, in: fitted))
                                 }
-                                let end = normalizePoint(value.location, in: fitted)
+                                let end = EditorGeometry.normalizePoint(value.location, in: fitted)
                                 if model.currentStroke.last != end { model.currentStroke.append(end) }
                                 if model.currentStroke.count > 1 {
                                     model.strokes.append(model.currentStroke)
@@ -250,22 +245,6 @@ struct RedactEditorView: View {
         .background(Palette.surface)
     }
 
-    private func fittedRect(in size: CGSize) -> CGRect {
-        let imageSize = model.image.size
-        guard imageSize.width > 0, imageSize.height > 0 else { return .zero }
-        let scale = min(size.width / imageSize.width, size.height / imageSize.height)
-        let width = imageSize.width * scale
-        let height = imageSize.height * scale
-        return CGRect(x: (size.width - width) / 2, y: (size.height - height) / 2,
-                      width: width, height: height)
-    }
-
-    private func normalizePoint(_ point: CGPoint, in rect: CGRect) -> CGPoint {
-        guard rect.width > 0, rect.height > 0 else { return .zero }
-        return CGPoint(x: max(0, min(1, (point.x - rect.minX) / rect.width)),
-                       y: max(0, min(1, (point.y - rect.minY) / rect.height)))
-    }
-
     private func strokePath(_ points: [CGPoint], in rect: CGRect) -> Path {
         var path = Path()
         for (index, point) in points.enumerated() {
@@ -274,16 +253,5 @@ struct RedactEditorView: View {
             if index == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
         }
         return path
-    }
-
-    private func normalized(from start: CGPoint, to end: CGPoint, in rect: CGRect) -> CGRect {
-        guard rect.width > 0, rect.height > 0 else { return .zero }
-        let x0 = min(start.x, end.x), x1 = max(start.x, end.x)
-        let y0 = min(start.y, end.y), y1 = max(start.y, end.y)
-        let nx0 = max(0, (x0 - rect.minX) / rect.width)
-        let nx1 = min(1, (x1 - rect.minX) / rect.width)
-        let ny0 = max(0, (y0 - rect.minY) / rect.height)
-        let ny1 = min(1, (y1 - rect.minY) / rect.height)
-        return CGRect(x: nx0, y: ny0, width: max(0, nx1 - nx0), height: max(0, ny1 - ny0))
     }
 }

@@ -172,7 +172,17 @@ enum FormatCatalog {
     /// 同格式再输出（如 JPG→JPEG）保留，那是重新编码/压缩的用法；只有 PDF→PDF 没有意义。
     static func outputs(for source: URL) -> [OutputFormat] {
         let ext = effectiveExtension(of: source)
-        let kind = kind(of: source)
+        return outputs(for: source, ext: ext, kind: kind(of: source, ext: ext))
+    }
+
+    private static let stillImages = images.filter {
+        !animatedOnlyImageExts.contains($0.ext) && canWriteImage($0.ext)
+    }
+    private static let animatedImages = images.filter {
+        animatedOnlyImageExts.contains($0.ext) || canWriteImage($0.ext)
+    }
+
+    private static func outputs(for source: URL, ext: String, kind: FileKind) -> [OutputFormat] {
         let candidates: [OutputFormat]
         switch kind {
         case .document:
@@ -201,11 +211,7 @@ enum FormatCatalog {
             // 纯音频没有视频流，输出视频或 GIF 只会失败或得到无画面的文件
             candidates = audioExts.contains(ext) ? medias.filter { !videoOnlyMediaExts.contains($0.ext) } : medias
         case .image:
-            let animated = ext == "gif" && isAnimated(source)
-            candidates = images.filter { format in
-                if animatedOnlyImageExts.contains(format.ext) { return animated }
-                return canWriteImage(format.ext)
-            }
+            return ext == "gif" && isAnimated(source) ? animatedImages : stillImages
         case .archive:
             let tarball = ["tgz"].contains(ext) || source.lastPathComponent.lowercased().hasSuffix(".tar.gz")
             candidates = archives.filter { format in
@@ -223,10 +229,18 @@ enum FormatCatalog {
 
     /// 一批同类文件共同支持的输出格式（交集）。`sources` 为空时返回该类型的全部格式。
     static func formats(for kind: FileKind, sources: [URL]) -> [OutputFormat] {
-        let same = sources.filter { Self.kind(of: $0) == kind }
-        guard !same.isEmpty else { return formats(for: kind) }
-        let allowed = same.map { Set(outputs(for: $0)) }
-        return formats(for: kind).filter { format in allowed.allSatisfy { $0.contains(format) } }
+        var result = formats(for: kind)
+        var seen = Set<String>()
+        for url in sources {
+            let ext = effectiveExtension(of: url)
+            guard Self.kind(of: url, ext: ext) == kind else { continue }
+            // GIF 依赖帧数，gz 依赖完整后缀。其他同扩展名文件的候选集合相同。
+            if ext != "gif" && ext != "gz" && !seen.insert(ext).inserted { continue }
+            let allowed = outputs(for: url, ext: ext, kind: kind)
+            result.removeAll { !allowed.contains($0) }
+            if result.isEmpty { break }
+        }
+        return result
     }
 
     // MARK: - 类型判定
@@ -240,24 +254,24 @@ enum FormatCatalog {
         "3fr", "erf", "mrw", "x3f", "iiq", "rwl",
     ]
 
-    private static let documentExts: Set<String> = [
+    private static let documentExts: Set<String> = Set([
         "pdf", "doc", "docx", "rtf", "rtfd", "html", "htm", "txt", "md", "markdown", "svg",
         "odt", "ott", "wordml", "webarchive", "pages", "epub", "csv", "tsv",
-        "pptx", "ppt", "xlsx", "xls", "key", "numbers",
-    ]
+    ]).union(spreadsheetExts).union(presentationExts)
 
-    private static let mediaExts: Set<String> = [
+    private static let mediaExts = Set([
         "mp4", "mov", "m4v", "mkv", "webm", "avi", "flv", "wmv", "mpg", "mpeg",
         // 摄像机、手机、DVD 与广播常见的容器，自带 ffmpeg 都能读
         "ts", "mts", "m2ts", "3gp", "3g2", "vob", "ogv", "mxf",
-        "mp3", "m4a", "aac", "flac", "wav", "aiff", "aif", "ogg", "opus", "wma",
-        "caf", "amr", "ape", "mka", "m4b", "aifc",
-    ]
+    ]).union(audioExts)
 
     private static let archiveExts: Set<String> = ["zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar"]
 
     static func kind(of url: URL) -> FileKind {
-        let ext = effectiveExtension(of: url)
+        kind(of: url, ext: effectiveExtension(of: url))
+    }
+
+    private static func kind(of url: URL, ext: String) -> FileKind {
         if imageExts.contains(ext) {
             // gif 既能当图片也能当动图，按图片处理
             return .image
@@ -270,8 +284,12 @@ enum FormatCatalog {
         return .unknown
     }
 
-    private static var knownExts: Set<String> {
-        imageExts.union(documentExts).union(mediaExts).union(archiveExts)
+    private static let knownExts = imageExts.union(documentExts).union(mediaExts).union(archiveExts)
+
+    // 只有完全由后缀决定的输入才能在界面刷新之间复用结果。
+    static func hasStableOutputs(_ url: URL) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        return ext != "gif" && ext != "ts" && knownExts.contains(ext)
     }
 
     /// 用于判定类型的扩展名：扩展名已知就直接用；没有扩展名或扩展名不认识时，读文件开头识别真实格式。

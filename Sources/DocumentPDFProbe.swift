@@ -86,7 +86,7 @@ enum DocumentPDFProbe {
         if model.isConverting { model.cancelConversion(); throw ConversionError.failed("文档验收超时") }
     }
 
-    private static func makeWorkbook(in root: URL, rows: Int) throws -> URL {
+    static func makeWorkbook(in root: URL, rows: Int) throws -> URL {
         let folder = root.appendingPathComponent("fixture-\(rows)")
         let ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
         let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"

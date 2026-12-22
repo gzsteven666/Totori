@@ -4,6 +4,10 @@ import SwiftUI
 
 @MainActor
 final class FanModel: ObservableObject {
+    static func shouldFinishBloom(current: Timer?, scheduled: Timer, progress: Double) -> Bool {
+        current === scheduled && progress < 0.12
+    }
+
     @Published private(set) var mode: FanMode = .convert
     @Published private(set) var items: [FanItem] = []
     @Published var highlighted: Int? = nil {
@@ -178,22 +182,10 @@ final class FanModel: ObservableObject {
         let width: CGFloat = count <= 8 ? 110 : (count <= 11 ? 100 : 88)
         let height = max(52, width * 0.60)
         let scale = hoverScale(forCount: count)
-        let horizontal = width * (1 + scale) / 2 + 8
-        let vertical = height * (1 + scale) / 2 + 8
-        var radius: CGFloat = 140
-        // 花瓣保持水平；按实际矩形间距留出一瓣选中放大的空间。
-        for a in 0..<count {
-            for b in (a + 1)..<count {
-                let angleA = -Double.pi / 2 + Double(a) * 2 * Double.pi / Double(count)
-                let angleB = -Double.pi / 2 + Double(b) * 2 * Double.pi / Double(count)
-                let dx = CGFloat(abs(cos(angleA) - cos(angleB)))
-                let dy = CGFloat(abs(sin(angleA) - sin(angleB)))
-                let xRadius = dx > 0.0001 ? horizontal / dx : CGFloat.infinity
-                let yRadius = dy > 0.0001 ? vertical / dy : CGFloat.infinity
-                radius = max(radius, min(xRadius, yRadius))
-            }
-        }
-        return ceil(radius)
+        // 水平矩形，给其中一片选中放大留出间距。
+        let radius = FavoritePreviewGeometry.minimumRadius(count: count, width: width * (1 + scale) / 2,
+                                                          height: height * (1 + scale) / 2)
+        return ceil(max(140, radius))
     }
 
     var canvas: CGFloat { (radius + petalWidth * 0.74) * 2 }
@@ -238,7 +230,7 @@ final class FanModel: ObservableObject {
         // 兜底：若 150ms 内一帧都没走（定时器被系统节流），直接显示终态。
         // 只认本次的定时器：换键刷新会在 150ms 内重启时间轴，上一轮的兜底不能把新动画直接跳到终态。
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self, weak timer] in
-            guard let self, let timer, self.bloomTimer === timer, self.bloom < 0.12 else { return }
+            guard let self, let timer, Self.shouldFinishBloom(current: self.bloomTimer, scheduled: timer, progress: self.bloom) else { return }
             self.bloomTimer?.invalidate()
             self.bloomTimer = nil
             self.bloom = 1

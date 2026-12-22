@@ -7,11 +7,15 @@ enum OutputNaming {
     static func path(for source: URL, suffix: String, ext: String? = nil) -> URL {
         let directory = source.deletingLastPathComponent()
         let base = source.deletingPathExtension().lastPathComponent
-        let targetExt = ext ?? source.pathExtension
-        var candidate = directory.appendingPathComponent("\(base)\(suffix).\(targetExt)")
+        return available(in: directory, base: base + suffix, ext: ext ?? source.pathExtension)
+    }
+
+    static func available(in directory: URL, base: String, ext: String?) -> URL {
+        let ending = ext.map { ".\($0)" } ?? ""
+        var candidate = directory.appendingPathComponent(base + ending)
         var index = 2
         while FileManager.default.fileExists(atPath: candidate.path) {
-            candidate = directory.appendingPathComponent("\(base)\(suffix) \(index).\(targetExt)")
+            candidate = directory.appendingPathComponent("\(base) \(index)\(ending)")
             index += 1
         }
         return candidate
@@ -173,12 +177,7 @@ extension ToolRunner {
         }
         let base = url.deletingPathExtension().lastPathComponent
         let parent = url.deletingLastPathComponent()
-        var folder = parent.appendingPathComponent("\(base)-拆页")
-        var counter = 2
-        while FileManager.default.fileExists(atPath: folder.path) {
-            folder = parent.appendingPathComponent("\(base)-拆页 \(counter)")
-            counter += 1
-        }
+        let folder = OutputNaming.available(in: parent, base: base + "-拆页", ext: nil)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var outputs: [URL] = []
         for index in 0..<doc.pageCount {
@@ -383,14 +382,7 @@ enum ActionRunner {
         guard FileManager.default.fileExists(atPath: url.path) else { return url }
         let directory = url.deletingLastPathComponent()
         let base = url.deletingPathExtension().lastPathComponent
-        let ext = url.pathExtension
-        var index = 2
-        var candidate = url
-        while FileManager.default.fileExists(atPath: candidate.path) {
-            candidate = directory.appendingPathComponent("\(base) \(index).\(ext)")
-            index += 1
-        }
-        return candidate
+        return OutputNaming.available(in: directory, base: base, ext: url.pathExtension)
     }
 
     @MainActor

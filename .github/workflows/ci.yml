@@ -22,6 +22,9 @@ jobs:
           TOTORI_OUTPUT_APP: ${{ runner.temp }}/Totori.app
         run: ./build.sh
 
+      - name: Regression properties
+        run: swift run Totori --properties
+
   # 转换自检：需要 ffmpeg / cwebp / LibreOffice。系统 ImageIO 不能编码的格式（如虚拟机上的 AVIF）会自动跳过。
   selftest:
     runs-on: macos-15

@@ -35,7 +35,10 @@ struct ConversionResult: Identifiable {
 
 @MainActor
 final class AppModel: ObservableObject {
-    @Published var files: [InputFile] = []
+    @Published var files: [InputFile] = [] {
+        didSet { cachedFormats = nil }
+    }
+    private var cachedFormats: [OutputFormat]?
     @Published var selectedFormat: OutputFormat?
     @Published var useSourceFolder = true
     @Published var stripMetadata = false
@@ -84,7 +87,11 @@ final class AppModel: ObservableObject {
 
     var availableFormats: [OutputFormat] {
         guard let kind = currentKind else { return [] }
-        return FormatCatalog.formats(for: kind, sources: files.map(\.url))
+        if let cachedFormats { return cachedFormats }
+        let urls = files.map(\.url)
+        let result = FormatCatalog.formats(for: kind, sources: urls)
+        if urls.allSatisfy(FormatCatalog.hasStableOutputs) { cachedFormats = result }
+        return result
     }
 
     @Published var importNotice: String?

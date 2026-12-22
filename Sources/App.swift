@@ -138,8 +138,12 @@ struct ShowMainWindowButton: View {
     /// 万一系统版本的命名规则不同，再按标题兜底（工具窗口都是 NSPanel，标题也不同）
     static var existingMainWindow: NSWindow? {
         NSApp.windows.first { window in
-            !(window is NSPanel) && (window.identifier?.rawValue.hasPrefix("main") == true || window.title == "Totori")
+            matchesMainWindow(panel: window is NSPanel, id: window.identifier?.rawValue, title: window.title)
         }
+    }
+
+    static func matchesMainWindow(panel: Bool, id: String?, title: String) -> Bool {
+        !panel && (id?.hasPrefix("main") == true || title == "Totori")
     }
 }
 

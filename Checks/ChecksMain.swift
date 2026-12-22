@@ -6,6 +6,15 @@ import ImageIO
 /// 只在带 `TOTORI_CHECKS` 的构建里编译；正式包里没有这些代码。
 /// 构建方式见 README：`TOTORI_CHECKS=1 ./build.sh`。
 func runChecksIfRequested() {
+    if CommandLine.arguments.contains("--properties") {
+        do { try MainActor.assumeIsolated { try Properties.run() } }
+        catch { print("FAIL \(error)"); exit(1) }
+        exit(0)
+    }
+    if CommandLine.arguments.contains("--bench-available") {
+        MainActor.assumeIsolated { benchmarkAvailableFormats() }
+        exit(0)
+    }
     // `--render-app-icon <目录>`：按 macOS 图标规格输出 AppIcon.iconset（森林绿），
     // 再用 `iconutil -c icns` 打包；同时输出 themes.png，五个主题的图标并排预览
     if let index = CommandLine.arguments.firstIndex(of: "--render-app-icon"), CommandLine.arguments.count > index + 1 {

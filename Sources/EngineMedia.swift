@@ -29,16 +29,7 @@ extension Engine {
         let container = FormatCatalog.actualExtension(for: format, source: source)
         // 显式映射：容器支持多音轨时保留全部音轨（默认只会带一条）。
         // V 排除封面图；末尾 ? 让源文件缺少对应流时不报错。
-        switch format.ext {
-        case "mp4", "hevc", "mov", "prores", "mkv", "webm":
-            args += ["-map", "0:V:0?", "-map", "0:a?"]
-        case "png", "jpg":
-            args += ["-map", "0:V:0"]
-        case "avi", "wmv":
-            args += ["-map", "0:V:0?", "-map", "0:a:0?"]
-        default:
-            break   // gif 与纯音频输出沿用 ffmpeg 的默认选流
-        }
+        args += streamMapping(for: format.ext)
 
         // GIF 动图转视频：H.264/HEVC/VP9 要求宽高为偶数、4:2:0 采样；透明处会变成黑底
         if source.pathExtension.lowercased() == "gif", ["mp4", "hevc", "mov", "prores", "mkv", "webm"].contains(format.ext) {
@@ -122,35 +113,60 @@ extension Engine {
             }
         }
 
-        var result = try run(args + subtitles + tail)
-        if format.ext == "prores", !result.timedOut, result.status != 0 {
-            // 没有 ProRes 硬件编码器的机器退回软件编码，参数含义相同。
-            // 直接改写 args：后面去掉字幕的重试也必须用软件编码，否则在这类机器上必然再失败一次。
-            try? FileManager.default.removeItem(at: destination)
-            args = args.map { $0 == "prores_videotoolbox" ? "prores_ks" : $0 }
-            result = try run(args + subtitles + tail)
-        }
-        if !subtitles.isEmpty, !result.timedOut, result.status != 0 {
-            // 字幕转换失败不应拖垮整个转码：去掉字幕轨重试一次，和以前的行为一致。
-            try? FileManager.default.removeItem(at: destination)
-            result = try run(args + tail)
-        }
-
+        let result = try runMedia(args, proRes: format.ext == "prores", subtitles: subtitles, tail: tail,
+                                  cleanup: { try? FileManager.default.removeItem(at: destination) }, run: run)
         if result.timedOut {
             try? FileManager.default.removeItem(at: destination)
             throw ConversionError.failed("转码已 \(Int(mediaStallTimeout)) 秒没有进展，疑似卡住，已中止")
         }
         guard result.status == 0, FileManager.default.fileExists(atPath: output.path) else {
-            let tail = result.stderr.suffix(400)
-            // 在完整 stderr 里找：ffmpeg 会在这句之后再打印带长临时路径的错误，截取的末尾常常只剩半句
-            if result.stderr.contains("does not contain any stream") || result.stderr.contains("matches no streams") {
-                // 截封面时找不到的是画面（-map 0:V:0），不是音轨
-                throw ConversionError.failed(isCover ? "源文件没有视频画面，无法截取封面" : "源文件没有音轨，无法提取音频")
-            }
-            throw ConversionError.failed("转码失败：\(tail)")
+            throw ConversionError.failed(mediaError(result.stderr, isCover: isCover))
         }
         if isCover { try writeCoverFrame(frame, ext: format.ext, to: destination) }
         progress(1.0)
+    }
+
+    static func streamMapping(for ext: String) -> [String] {
+        switch ext {
+        case "mp4", "hevc", "mov", "prores", "mkv", "webm":
+            return ["-map", "0:V:0?", "-map", "0:a?"]
+        case "png", "jpg":
+            return ["-map", "0:V:0"]
+        case "avi", "wmv":
+            return ["-map", "0:V:0?", "-map", "0:a:0?"]
+        default:
+            return []   // gif 与纯音频输出沿用 ffmpeg 的默认选流
+        }
+    }
+
+    static func runMedia(_ arguments: [String], proRes: Bool, subtitles: [String], tail: [String],
+                         cleanup: () -> Void, run: ([String]) throws -> Shell.Result) rethrows -> Shell.Result {
+        var args = arguments
+        var result = try run(args + subtitles + tail)
+        if proRes, !result.timedOut, result.status != 0 {
+            // 没有 ProRes 硬件编码器的机器退回软件编码，参数含义相同。
+            // 直接改写 args：后面去掉字幕的重试也必须用软件编码，否则在这类机器上必然再失败一次。
+            cleanup()
+            args = args.map { $0 == "prores_videotoolbox" ? "prores_ks" : $0 }
+            result = try run(args + subtitles + tail)
+        }
+        if !subtitles.isEmpty, !result.timedOut, result.status != 0 {
+            // 字幕转换失败不应拖垮整个转码：去掉字幕轨重试一次，和以前的行为一致。
+            cleanup()
+            result = try run(args + tail)
+        }
+
+        return result
+    }
+
+    static func mediaError(_ stderr: String, isCover: Bool) -> String {
+        let tail = stderr.suffix(400)
+        // 在完整 stderr 里找：ffmpeg 会在这句之后再打印带长临时路径的错误，截取的末尾常常只剩半句
+        if stderr.contains("does not contain any stream") || stderr.contains("matches no streams") {
+            // 截封面时找不到的是画面（-map 0:V:0），不是音轨
+            return isCover ? "源文件没有视频画面，无法截取封面" : "源文件没有音轨，无法提取音频"
+        }
+        return "转码失败：\(tail)"
     }
 
     /// 把 ffmpeg 截出的 TIFF 帧存成 PNG / JPEG（质量 0.92）
@@ -260,11 +276,11 @@ extension Engine {
 
     /// 按分辨率与帧率估算视频码率：`bitsPerPixel` 取自旧的固定值（1080p30 约 6M），
     /// 这样 1080p 的结果基本不变，4K 不再偏低、480p 不再虚胖。
-    /// 不超过源视频自身码率（重新编码不应比原片更大），并限制在 0.5–50 Mbps。
+    /// 先按源视频自身码率封顶，再限制在 0.5–50 Mbps。
     static func adaptiveVideoBitrate(width: Int, height: Int, fps: Double?,
                                      sourceBitsPerSecond: Int?, bitsPerPixel: Double) -> Int {
-        let rate = min(max(fps ?? 30, 1), 60)
-        var bits = Double(width * height) * rate * bitsPerPixel
+        let rate = min(max(fps.flatMap { $0.isFinite ? $0 : nil } ?? 30, 1), 60)
+        var bits = Double(width) * Double(height) * rate * bitsPerPixel
         if let source = sourceBitsPerSecond { bits = min(bits, Double(source)) }
         return Int(min(max(bits, 500_000), 50_000_000))
     }

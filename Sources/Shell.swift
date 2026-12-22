@@ -235,6 +235,11 @@ enum Shell {
             drain(outPipe.fileHandleForReading, { data in
                 lock.lock()
                 collected.append(data)
+                // 仅捕获原文时，不必逐行拆分、解码再丢弃。
+                guard onStdoutLine != nil || isProgress != nil || idleTimeout > 0 else {
+                    lock.unlock()
+                    return
+                }
                 pending.append(data)
                 var lines: [Data] = []
                 while let idx = pending.firstIndex(of: 0x0A) {
@@ -282,7 +287,7 @@ enum Shell {
         _ = readers.wait(timeout: .now() + 2)
 
         errLock.lock()
-        let errText = String(data: errData, encoding: .utf8) ?? ""
+        let errText = String(decoding: errData, as: UTF8.self)
         errLock.unlock()
 
         let outText = stdoutCollector?() ?? ""

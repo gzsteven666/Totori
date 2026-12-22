@@ -763,7 +763,7 @@ enum SelfTest {
             let bigOK = big.stdout.split(separator: "\n").last == "300000"
             var lines: [String] = []
             let split = try Shell.run("/bin/sh",
-                ["-c", "printf '\\344\\270'; sleep 0.3; printf '\\255\\n'; printf tail"]) { lines.append($0) }
+                ["-c", "printf '\\344\\270'; sleep 0.3; printf '\\255\\n'; printf tail"], onStdoutLine: { lines.append($0) })
             let splitOK = lines == ["中", "tail"] && split.stdout == "中\ntail"
             let ok = bigOK && splitOK
             if ok { pass += 1 } else { fail += 1; failures.append("子进程输出：大输出=\(bigOK) 分块字符=\(splitOK) \(lines)") }
