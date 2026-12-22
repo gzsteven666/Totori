@@ -55,88 +55,50 @@ enum ConversionRunner {
         let cancellation = ConversionCancellation()
         DiagLog.write("convert 入队 \(urls.count) 个 → \(format.name)")
         queue.async {
-            var failures: [String] = []
-            var failedURLs: [URL] = []
-            var outputs: [URL] = []
-            var comparisons: [OutputComparison] = []
-            var notes: [String] = []
-            var savedBytes: Int64 = 0
-            var cancelledCount = 0
-            var taskItems: [RecentTaskItem] = []
             DispatchQueue.main.async {
                 ProgressCenter.shared.begin(title: "正在转换 → \(format.name)", files: urls.count,
                                             onCancel: { cancellation.cancel() })
             }
-            if !isCompression {
-                ConversionService.prefetchDocuments(sources: urls, format: format,
-                                                    options: optionsSnapshot, cancellation: cancellation)
-            }
-            defer { ConversionService.clearPrefetchedDocuments() }
-            for (index, url) in urls.enumerated() {
-                if cancellation.isCancelled {
-                    cancelledCount += urls.count - index
-                    taskItems += urls[index...].map { RecentTaskItem(source: $0, cancelled: true) }
-                    break
+            let historyItems = ConversionService.batch(urls, format: format, options: optionsSnapshot,
+                                                       cancellation: cancellation, compress: isCompression,
+                                                       start: { range in
+                DispatchQueue.main.async { ProgressCenter.shared.nextGroup(range) }
+            }, progress: { _, _, value in
+                DispatchQueue.main.async {
+                    if !cancellation.isCancelled { ProgressCenter.shared.update(value) }
                 }
-                do {
-                    DispatchQueue.main.async { ProgressCenter.shared.nextFile(index) }
-                    let progress: (Double) -> Void = { value in
-                        DispatchQueue.main.async {
-                            if !cancellation.isCancelled { ProgressCenter.shared.update(value) }
-                        }
-                    }
-                    if isCompression {
-                        let result = try ConversionService.compress(source: url, format: format,
-                                                                    options: optionsSnapshot, cancellation: cancellation, progress: progress)
-                        if let output = result.output {
-                            outputs.append(output)
-                            comparisons.append(OutputComparison(source: url, output: output))
-                            taskItems.append(RecentTaskItem(source: url, output: output))
-                            savedBytes += result.savedBytes
-                        } else {
-                            taskItems.append(RecentTaskItem(source: url, keptOriginal: true))
-                            notes.append("\(url.lastPathComponent)：本次编码没有减小体积，保留原文件（\(result.sourceBytes) → \(result.encodedBytes) 字节）。")
-                        }
-                    } else {
-                        let output = try ConversionService.convert(source: url, format: format,
-                                                                  to: url.deletingLastPathComponent(),
-                                                                  options: optionsSnapshot, cancellation: cancellation, progress: progress)
-                        outputs.append(output)
-                        comparisons.append(OutputComparison(source: url, output: output))
-                        taskItems.append(RecentTaskItem(source: url, output: output))
-                    }
-                } catch is CancellationError {
-                    cancelledCount += 1
-                    taskItems.append(RecentTaskItem(source: url, cancelled: true))
-                } catch {
-                    let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-                    failures.append("\(url.lastPathComponent)：\(message)")
-                    failedURLs.append(url)
-                    taskItems.append(RecentTaskItem(source: url, error: message))
-                }
+            })
+            let failed = historyItems.filter { $0.error != nil }
+            let cancelledCount = historyItems.filter(\.cancelled).count
+            var notes: [String] = []
+            var savedBytes: Int64 = 0
+            for item in historyItems where isCompression {
+                guard let summary = item.outputSummary else { continue }
+                if item.keptOriginal {
+                    notes.append("\(item.source.lastPathComponent)：本次编码没有减小体积，保留原文件（\(summary.sourceBytes) → \(summary.outputBytes) 字节）。")
+                } else { savedBytes += summary.sourceBytes - summary.outputBytes }
             }
             if isCompression, savedBytes > 0 {
                 notes.insert("实际节省 \(ByteCountFormatter.string(fromByteCount: savedBytes, countStyle: .file))（\(savedBytes) 字节）", at: 0)
             }
             if cancelledCount > 0 { notes.append("已取消 \(cancelledCount) 个未完成文件，已生成的结果保留。") }
-            notes += failures
-            let completed = outputs, pairs = comparisons, retryURLs = failedURLs
-            let details = notes.isEmpty ? nil : notes.joined(separator: "\n")
-            let failureCount = failures.count, wasCancelled = cancellation.isCancelled
-            let historyItems = taskItems
+            notes += failed.map { "\($0.source.lastPathComponent)：\($0.error ?? "")" }
+            let retryURLs = failed.map(\.source)
+            let record = RecentTaskRecord(title: "\(isCompression ? "压缩为" : "转换为") \(format.name)",
+                                          origin: isCompression ? .compression : .petals, items: historyItems,
+                                          detail: notes.isEmpty ? nil : notes.joined(separator: "\n"))
+            let wasCancelled = cancellation.isCancelled
             DispatchQueue.main.async {
-                let title = wasCancelled ? "已取消" : (failureCount > 0 ? "有 \(failureCount) 个失败" : (completed.isEmpty ? "已保留原文件" : "已完成 \(completed.count) 个文件"))
+                let completed = record.outputs
+                let title = wasCancelled ? "已取消" : (!failed.isEmpty ? "有 \(failed.count) 个失败" : (completed.isEmpty ? "已保留原文件" : "已完成 \(completed.count) 个文件"))
                 ProgressCenter.shared.finish(message: title)
-                RecentTasksStore.shared.record(RecentTaskRecord(
-                    title: "\(isCompression ? "压缩为" : "转换为") \(format.name)",
-                    origin: isCompression ? .compression : .petals,
-                    items: historyItems, detail: details))
+                RecentTasksStore.shared.record(record)
                 let retry: (() -> Void)? = retryURLs.isEmpty ? nil : {
                     run(urls: retryURLs, format: format, options: optionsSnapshot, isCompression: isCompression)
                 }
-                CompletionPanel.shared.present(message: title, outputs: completed, detail: details,
-                                               comparisons: pairs, retry: retry,
-                                               symbol: wasCancelled ? "stop.circle" : (failureCount > 0 ? "exclamationmark.circle" : "checkmark.circle.fill"))
+                CompletionPanel.shared.present(message: title, outputs: completed, detail: record.detail,
+                                               comparisons: record.comparisons, retry: retry,
+                                               symbol: wasCancelled ? "stop.circle" : (!failed.isEmpty ? "exclamationmark.circle" : "checkmark.circle.fill"))
             }
         }
     }
@@ -250,7 +212,7 @@ enum ToolRunner {
 
     private static func apply(_ tool: ToolKind, to url: URL) throws -> [URL] {
         switch tool {
-        case .cropImage, .redactImage, .trimMedia:
+        case .cropImage, .redactImage, .trimMedia, .compressImage:
             break   // 交互式
         case .qrText:
             let codes = try QRReader.read(url)
@@ -268,8 +230,6 @@ enum ToolRunner {
         case .mergePDF:
             break   // 多文件，走 run(urls:) 的特例
 
-        case .compressImage:
-            return [try sips(url, ["-s", "formatOptions", "55"], suffix: "-压缩")]
         case .resizeSmall:
             let size = try pixelSize(url)
             let target = max(Int(Double(max(size.width, size.height)) * 0.5), 1)
@@ -293,15 +253,8 @@ enum ToolRunner {
             return [try ConversionService.convert(source: url, format: format,
                                                    to: url.deletingLastPathComponent()) { _ in }]
         case .zipArchive:
-            guard let ditto = Shell.which("ditto") else {
-                throw ConversionError.toolMissing("系统缺少 ditto")
-            }
             let destination = OutputNaming.path(for: url, suffix: "", ext: "zip")
-            let result = try Shell.run(ditto, ["-c", "-k", "--sequesterRsrc", "--keepParent",
-                                               url.path, destination.path])
-            guard result.status == 0 else {
-                throw ConversionError.failed("打包失败：\(result.stderr.suffix(160))")
-            }
+            try Engine.convertArchive(source: url, destination: destination) { _ in }
             return [destination]
         }
         return []

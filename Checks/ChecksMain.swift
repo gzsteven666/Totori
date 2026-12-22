@@ -6,6 +6,9 @@ import ImageIO
 /// 只在带 `TOTORI_CHECKS` 的构建里编译；正式包里没有这些代码。
 /// 构建方式见 README：`TOTORI_CHECKS=1 ./build.sh`。
 func runChecksIfRequested() {
+    if CommandLine.arguments.dropFirst().first == "--bench-batch" {
+        MainActor.assumeIsolated { BatchBench.run(Array(CommandLine.arguments.dropFirst(2))) }
+    }
     if CommandLine.arguments.contains("--properties") {
         do { try MainActor.assumeIsolated { try Properties.run() } }
         catch { print("FAIL \(error)"); exit(1) }

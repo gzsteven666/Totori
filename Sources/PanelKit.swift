@@ -40,7 +40,6 @@ final class ProgressCenter: ObservableObject {
     @Published var title = ""
     @Published var detail = ""
     @Published var fraction: Double = 0
-    @Published var fileIndex = 0
     @Published var fileCount = 0
     @Published var canCancel = false
     @Published var isCancelling = false
@@ -52,7 +51,6 @@ final class ProgressCenter: ObservableObject {
         hideWork?.cancel()
         self.title = title
         self.fileCount = files
-        self.fileIndex = 0
         self.fraction = 0
         self.detail = files > 1 ? "第 1 / \(files) 个" : ""
         cancelAction = onCancel
@@ -65,10 +63,11 @@ final class ProgressCenter: ObservableObject {
         fraction = min(max(value, 0), 1)
     }
 
-    func nextFile(_ index: Int) {
-        fileIndex = index
+    func nextGroup(_ range: Range<Int>) {
+        guard !isCancelling else { return }
         fraction = 0
-        if fileCount > 1 { detail = "第 \(index + 1) / \(fileCount) 个" }
+        let end = range.count > 1 ? "–\(range.upperBound)" : ""
+        if fileCount > 1 { detail = "第 \(range.lowerBound + 1)\(end) / \(fileCount) 个" }
     }
 
     /// 按钮立即反馈；同步图片处理会在当前步骤结束后停止，外部编码进程接收终止请求。

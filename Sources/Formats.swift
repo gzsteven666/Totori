@@ -93,15 +93,15 @@ enum FormatCatalog {
     static let presentationOutputExts: Set<String> = ["pptx", "odp"]
 
     static let medias: [OutputFormat] = [
-        .init(ext: "mp4",  name: "MP4",   kind: .media, hint: "H.264 硬编"),
+        .init(ext: "mp4",  name: "MP4",   kind: .media, hint: "H.264，兼容时直接换封装"),
         // ext 只是格式的标识，实际扩展名见 actualExtension
         .init(ext: "hevc", name: "HEVC", kind: .media, hint: "MP4 · H.265 硬编，同画质体积约小一半"),
-        .init(ext: "mov",  name: "MOV",   kind: .media, hint: "苹果封装"),
+        .init(ext: "mov",  name: "MOV",   kind: .media, hint: "苹果封装，兼容时直接复制"),
         .init(ext: "prores", name: "ProRes", kind: .media, hint: "MOV · ProRes 422，适合剪辑，体积大"),
-        .init(ext: "mkv",  name: "MKV",   kind: .media, hint: "通用封装"),
+        .init(ext: "mkv",  name: "MKV",   kind: .media, hint: "多音轨及字幕，兼容时直接复制"),
         .init(ext: "webm", name: "WebM",  kind: .media, hint: "VP9 + Opus"),
-        .init(ext: "avi",  name: "AVI",   kind: .media, hint: "老设备兼容"),
-        .init(ext: "wmv",  name: "WMV",   kind: .media, hint: "Windows 视频"),
+        .init(ext: "avi",  name: "AVI",   kind: .media, hint: "老设备兼容，仅第一音轨，无字幕"),
+        .init(ext: "wmv",  name: "WMV",   kind: .media, hint: "Windows 视频，仅第一音轨，无字幕"),
         .init(ext: "gif",  name: "GIF",   kind: .media, hint: "动图，无声"),
         .init(ext: "mp3",  name: "MP3",   kind: .media, hint: "提取音频"),
         .init(ext: "m4a",  name: "M4A",   kind: .media, hint: "AAC 音频"),

@@ -22,11 +22,12 @@ struct InputFile: Identifiable, Hashable {
     }
 }
 
-struct ConversionResult: Identifiable {
+struct ConversionResult: Identifiable, Sendable {
     let id = UUID()
     let source: URL
-    let output: URL?
-    let error: String?
+    var output: URL? = nil
+    var error: String? = nil
+    var keptOriginal = false
     var cancelled: Bool = false
     var outputSummary: ConversionOutputSummary? = nil
 
@@ -254,67 +255,38 @@ final class AppModel: ObservableObject {
         fileProgress.removeAll()
         for file in jobs { jobStates[file.url] = .queued }
 
-        Task.detached(priority: .userInitiated) {
-            // 同批文档一次启动 LibreOffice 全部转好，下面逐个转换时直接取用。
-            ConversionService.prefetchDocuments(sources: jobs.map(\.url), format: plan.format,
-                                                options: plan.options, cancellation: cancellation)
-            defer { ConversionService.clearPrefetchedDocuments() }
-            for (index, file) in jobs.enumerated() {
-                if cancellation.isCancelled {
-                    let skipped = jobs[index...].map { ConversionResult(source: $0.url, output: nil, error: nil, cancelled: true) }
-                    await MainActor.run {
-                        guard self.activeRun == runID else { return }
-                        self.results.append(contentsOf: skipped)
-                        for item in skipped { self.jobStates[item.source] = .cancelled }
-                    }
-                    break
-                }
-                let base = Double(index) / Double(jobs.count)
-                let span = 1.0 / Double(jobs.count)
-                await MainActor.run {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let urls = jobs.map(\.url)
+            ConversionService.batch(urls, format: plan.format, options: plan.options, cancellation: cancellation,
+                                    strip: plan.stripMetadata, directory: { plan.targets[jobs[$0].id] },
+                                    start: { range in
+                DispatchQueue.main.async {
                     guard self.activeRun == runID else { return }
-                    self.jobStates[file.url] = .running
-                    if !self.cancelRequested { self.statusText = "正在转换 \(file.name)（\(index + 1)/\(jobs.count)）" }
-                }
-                let result: ConversionResult
-                do {
-                    // 重试前输入可能已修复，按本次处理时的大小生成摘要。
-                    let sourceBytes = (try? FileManager.default.attributesOfItem(atPath: file.url.path))?[.size] as? NSNumber
-                    let output = try ConversionService.convert(
-                        source: file.url, format: plan.format,
-                        to: plan.targets[file.id] ?? file.url.deletingLastPathComponent(),
-                        stripMetadata: plan.stripMetadata, options: plan.options, cancellation: cancellation
-                    ) { fraction in
-                        Task { @MainActor in
-                            guard self.activeRun == runID, self.isConverting, !self.cancelRequested else { return }
-                            self.progress = max(self.progress, base + span * fraction)
-                            self.fileProgress[file.url] = min(1, max(self.fileProgress[file.url] ?? 0, fraction))
-                        }
+                    for i in range { self.jobStates[urls[i]] = .running }
+                    if !self.cancelRequested {
+                        self.statusText = "正在转换 \(jobs[range.lowerBound].name)（\(range.lowerBound + 1)/\(jobs.count)）"
                     }
-                    // 在转换工作线程捕获大小；列表重绘时不重复访问磁盘。
-                    let outputBytes = (try? output.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
-                    let summary: ConversionOutputSummary?
-                    if let before = sourceBytes?.int64Value, let after = outputBytes {
-                        summary = ConversionOutputSummary(sourceExtension: file.url.pathExtension,
-                                                          outputExtension: output.pathExtension,
-                                                          sourceBytes: before, outputBytes: after)
-                    } else { summary = nil }
-                    result = ConversionResult(source: file.url, output: output, error: nil, outputSummary: summary)
-                } catch is CancellationError {
-                    result = ConversionResult(source: file.url, output: nil, error: nil, cancelled: true)
-                } catch {
-                    result = ConversionResult(source: file.url, output: nil,
-                                              error: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
                 }
-                await MainActor.run {
+            }, progress: { index, value, _ in
+                DispatchQueue.main.async {
+                    let url = urls[index]
+                    guard self.activeRun == runID, self.jobStates[url] == .running, !self.cancelRequested else { return }
+                    self.fileProgress[url] = min(1, max(self.fileProgress[url] ?? 0, value))
+                    let done = self.results.count - (plan.jobs.count - jobs.count)
+                    self.progress = max(self.progress, (Double(done) + self.fileProgress.values.reduce(0,+)) / Double(jobs.count))
+                }
+            }, finish: { end, items in
+                DispatchQueue.main.async {
                     guard self.activeRun == runID else { return }
-                    self.results.append(result)
-                    self.fileProgress.removeValue(forKey: file.url)
-                    self.jobStates[file.url] = result.ok ? .succeeded : (result.cancelled ? .cancelled : .failed)
-                    if !result.cancelled { self.progress = max(self.progress, base + span) }
+                    self.results.append(contentsOf: items)
+                    for item in items {
+                        self.fileProgress.removeValue(forKey: item.source)
+                        self.jobStates[item.source] = item.ok ? .succeeded : (item.cancelled ? .cancelled : .failed)
+                    }
+                    if !self.cancelRequested { self.progress = Double(end) / Double(jobs.count) }
                 }
-            }
-            await MainActor.run {
+            })
+            DispatchQueue.main.async {
                 guard self.activeRun == runID else { return }
                 let order = Dictionary(uniqueKeysWithValues: plan.jobs.enumerated().map { ($0.element.url, $0.offset) })
                 self.results.sort { order[$0.source, default: 0] < order[$1.source, default: 0] }
@@ -337,7 +309,7 @@ final class AppModel: ObservableObject {
                 let executed = Set(jobs.map(\.url))
                 RecentTasksStore.shared.record(RecentTaskRecord(
                     title: "转换为 \(plan.format.name)", origin: .mainWindow,
-                    items: self.results.filter { executed.contains($0.source) }.map(RecentTaskItem.init(result:))))
+                    items: self.results.filter { executed.contains($0.source) }))
             }
         }
     }

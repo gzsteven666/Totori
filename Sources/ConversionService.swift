@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 
 /// 主窗口与滚轮共用的转换出口。
 ///
@@ -35,39 +36,91 @@ enum ConversionService {
         }
     }
 
-    struct CompressionResult {
-        let output: URL?
-        let sourceBytes: Int64
-        let encodedBytes: Int64
-        var savedBytes: Int64 { output == nil ? 0 : max(0, sourceBytes - encodedBytes) }
+    /// 大批量静态图按小组并行。同名、超大、动画和外部编码任务按输入顺序串行处理。
+    static func imageWidth(_ urls: ArraySlice<URL>, format: OutputFormat, cancellation: ConversionCancellation) -> Int {
+        guard urls.count > 1, format.kind == .image,
+              ["jpg","png","tiff","bmp","heic"].contains(format.ext) else { return 1 }
+        var stems = Set<String>()
+        let limit = min(4, max(1, ProcessInfo.processInfo.activeProcessorCount / 2))
+        for (i, url) in urls.prefix(limit).enumerated() {
+            guard !cancellation.isCancelled, ["jpg","jpeg","png","heic"].contains(url.pathExtension.lowercased()),
+                  stems.insert(url.deletingPathExtension().lastPathComponent.lowercased()).inserted,
+                  let source = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetCount(source) == 1,
+                  let p = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  let w = p[kCGImagePropertyPixelWidth] as? Int, let h = p[kCGImagePropertyPixelHeight] as? Int,
+                  w > 0, h > 0, w <= 12_000_000 / h else { return max(1, i) }
+        }
+        return min(limit, urls.count)
     }
 
-    /// 没有收益也属于有效结果；只移除本次生成的副本，原件不变。
-    static func compress(source: URL, format: OutputFormat, options: CompressionOptions,
-                         cancellation: ConversionCancellation? = nil,
-                         progress: @escaping (Double) -> Void) throws -> CompressionResult {
-        try cancellation?.check()
-        return try queue(for: source).sync {
-            try cancellation?.check()
-            let before = try byteCount(source)
-            let output = try Engine.convert(source: source, format: format,
-                                            to: source.deletingLastPathComponent(),
-                                            options: options, cancellation: cancellation,
-                                            progress: progress)
-            let after = try byteCount(output)
-            guard after < before else {
-                try FileManager.default.removeItem(at: output)
-                return CompressionResult(output: nil, sourceBytes: before, encodedBytes: after)
+    /// 调用者在后台队列执行。单组内并行编码，组间按顺序回报，取消后保留已发布的文件。
+    @discardableResult
+    static func batch(_ urls: [URL], format: OutputFormat, options: CompressionOptions,
+                      cancellation: ConversionCancellation, strip: Bool = false, compress: Bool = false,
+                      directory: @escaping (Int) -> URL? = { _ in nil },
+                      start: (Range<Int>) -> Void = { _ in },
+                      progress: @escaping (Int, Double, Double) -> Void = { _,_,_ in },
+                      finish: (Int, [ConversionResult]) -> Void = { _,_ in }) -> [ConversionResult] {
+        let documents = format.kind == .document && !compress
+        if documents { prefetchDocuments(sources: urls, format: format, options: options, cancellation: cancellation) }
+        defer { if documents { clearPrefetchedDocuments() } }
+        var results: [ConversionResult] = []
+        while results.count < urls.count {
+            let base = results.count
+            if cancellation.isCancelled {
+                let skipped = urls[base...].map { ConversionResult(source: $0, cancelled: true) }
+                finish(urls.count, skipped)
+                results += skipped
+                break
             }
-            return CompressionResult(output: output, sourceBytes: before, encodedBytes: after)
+            let width = imageWidth(urls[base...], format: format, cancellation: cancellation)
+            let range = base..<(base + width)
+            start(range)
+            let lock = NSLock()
+            var fractions = Array(repeating: 0.0, count: range.count)
+            var items = Array<ConversionResult?>(repeating: nil, count: width)
+            queue(for: urls[base]).sync {
+                DispatchQueue.concurrentPerform(iterations: range.count) { offset in
+                    let index = base + offset
+                    let url = urls[index]
+                    var item = ConversionResult(source: url)
+                    do {
+                        try cancellation.check()
+                        let before = byteCount(url)
+                        if compress && before == nil { throw ConversionError.failed("读不到文件大小：\(url.lastPathComponent)") }
+                        let output = try Engine.convert(source: url, format: format,
+                            to: directory(index) ?? url.deletingLastPathComponent(), stripMetadata: strip,
+                            options: options, cancellation: cancellation) { value in
+                            lock.lock()
+                            defer { lock.unlock() }
+                            fractions[offset] = max(fractions[offset], min(1, value))
+                            progress(index, fractions[offset], fractions.reduce(0,+) / Double(range.count))
+                        }
+                        if let before, let after = byteCount(output) {
+                            item.outputSummary = ConversionOutputSummary(sourceExtension: url.pathExtension,
+                                outputExtension: output.pathExtension, sourceBytes: before, outputBytes: after)
+                            if compress && after >= before {
+                                try FileManager.default.removeItem(at: output)
+                                item.keptOriginal = true
+                            }
+                        } else if compress { throw ConversionError.failed("读不到压缩后文件大小") }
+                        if !item.keptOriginal { item.output = output }
+                    } catch is CancellationError { item.cancelled = true }
+                    catch { item.error = error.localizedDescription }
+                    lock.lock()
+                    items[offset] = item
+                    lock.unlock()
+                }
+            }
+            let completed = items.map { $0! }  // concurrentPerform 返回时每个槽位均已写入
+            finish(range.upperBound, completed)
+            results += completed
         }
+        return results
     }
 
-    private static func byteCount(_ url: URL) throws -> Int64 {
-        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-        guard let size = attributes[.size] as? NSNumber else {
-            throw ConversionError.failed("读不到文件大小：\(url.lastPathComponent)")
-        }
-        return size.int64Value
+    private static func byteCount(_ url: URL) -> Int64? {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        return (attributes?[.size] as? NSNumber)?.int64Value
     }
 }

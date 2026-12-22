@@ -21,22 +21,31 @@ extension Engine {
         }
 
         let info = try probeMedia(source)
+        let container = FormatCatalog.actualExtension(for: format, source: source)
+        let multi = ["mp4", "mov", "mkv", "webm"].contains(container)
+        let subtitles = subtitleArguments(container: container, codecs: info.subtitles)
+        if multi {
+            guard info.inspected else { throw ConversionError.failed("无法检查源文件轨道，请检查 ffprobe 或源文件") }
+            guard subtitles.count == info.subtitles.count * 4 else {
+                throw ConversionError.unsupported("目标容器无法保留全部字幕，请改用 MKV")
+            }
+        }
         let duration = info.duration
         progress(0.02)
 
         var args = ["-hide_banner", "-nostdin", "-y", "-i", source.path]
-        // HEVC / ProRes 只是编码不同，容器仍是 mp4 / mov（字幕规则按容器走）
-        let container = FormatCatalog.actualExtension(for: format, source: source)
-        // 显式映射：容器支持多音轨时保留全部音轨（默认只会带一条）。
-        // V 排除封面图；末尾 ? 让源文件缺少对应流时不报错。
         args += streamMapping(for: format.ext)
 
         // GIF 动图转视频：H.264/HEVC/VP9 要求宽高为偶数、4:2:0 采样；透明处会变成黑底
-        if source.pathExtension.lowercased() == "gif", ["mp4", "hevc", "mov", "prores", "mkv", "webm"].contains(format.ext) {
+        if source.pathExtension.lowercased() == "gif", multi {
             args += ["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p"]
         }
 
+        let copy = info.canRemux(from: source.pathExtension.lowercased(), to: format.ext, options: options)
         switch format.ext {
+        case _ where copy:
+            args += ["-c:v", "copy", "-c:a", "copy"]
+            if container != "mkv" { args += ["-movflags", "+faststart"] }
         case "hevc":
             // hvc1 标签让 QuickTime / 照片 / iOS 能直接播放；码率按 H.264 的六成估算
             args += ["-c:v", "hevc_videotoolbox", "-tag:v", "hvc1",
@@ -49,12 +58,11 @@ extension Engine {
             // thumbnail 从开头 60 帧里挑最有代表性的一帧，避开黑屏片头。
             // 随包的精简版 ffmpeg 没有 PNG 编码器，所以先存一张 RGB 无损 TIFF（ImageIO 读不了 ffmpeg 默认的 YCbCr TIFF），再转成目标格式。
             args += ["-vf", "thumbnail=n=60", "-frames:v", "1", "-update", "1", "-c:v", "tiff", "-pix_fmt", "rgb24"]
-        case "mp4":
-            args += ["-c:v", "h264_videotoolbox", "-b:v", videoBitrate(options, probe: info, bitsPerPixel: 0.1, fallback: "6M"), "-c:a", "aac", "-b:a", "160k",
-                     "-movflags", "+faststart"]
-        case "mov":
-            args += ["-c:v", "h264_videotoolbox", "-b:v", videoBitrate(options, probe: info, bitsPerPixel: 0.13, fallback: "8M"), "-c:a", "aac", "-b:a", "192k",
-                     "-movflags", "+faststart"]
+        case "mp4", "mov":
+            let mov = format.ext == "mov"
+            let rate = videoBitrate(options, probe: info, bitsPerPixel: mov ? 0.13 : 0.1, fallback: mov ? "8M" : "6M")
+            args += ["-c:v", "h264_videotoolbox", "-b:v", rate, "-c:a", "aac",
+                     "-b:a", mov ? "192k" : "160k", "-movflags", "+faststart"]
         case "mkv":
             args += ["-c:v", "libx264", "-preset", "veryfast",
                      "-crf", "\(options.videoCRF)", "-c:a", "aac", "-b:a", "160k"]
@@ -86,7 +94,6 @@ extension Engine {
             throw ConversionError.unsupported("暂不支持输出为 \(format.name)")
         }
 
-        let subtitles = subtitleArguments(container: container, codecs: info.subtitles)
         let isCover = ["png", "jpg"].contains(format.ext)
         let frame = destination.deletingLastPathComponent().appendingPathComponent("frame-\(UUID().uuidString).tiff")
         let output = isCover ? frame : destination
@@ -96,11 +103,9 @@ extension Engine {
         // 只要输出时间还在推进就一直等；ffmpeg 即使卡住也会周期性打印进度行，
         // 所以仅把 out_time_us 变化算作"有进展"，长视频不再被固定上限误杀。
         func run(_ arguments: [String]) throws -> Shell.Result {
-            let lastOutTime = NSLock()
             var lastValue = ""
             return try Shell.run(ffmpeg, arguments, idleTimeout: mediaStallTimeout, isProgress: { line in
                 guard line.hasPrefix("out_time_us=") else { return false }
-                lastOutTime.lock(); defer { lastOutTime.unlock() }
                 let value = String(line.dropFirst("out_time_us=".count))
                 defer { lastValue = value }
                 return value != lastValue && value != "N/A"
@@ -122,6 +127,12 @@ extension Engine {
         guard result.status == 0, FileManager.default.fileExists(atPath: output.path) else {
             throw ConversionError.failed(mediaError(result.stderr, isCover: isCover))
         }
+        if multi {
+            let saved = try probeMedia(output)
+            guard info.matchesTracks(saved, copied: copy) else {
+                throw ConversionError.failed("输出轨道校验失败，未发布文件。请尝试 MKV 或检查源文件")
+            }
+        }
         if isCover { try writeCoverFrame(frame, to: destination) }
         progress(1.0)
     }
@@ -141,21 +152,13 @@ extension Engine {
 
     static func runMedia(_ arguments: [String], proRes: Bool, subtitles: [String], tail: [String],
                          cleanup: () -> Void, run: ([String]) throws -> Shell.Result) rethrows -> Shell.Result {
-        var args = arguments
-        var result = try run(args + subtitles + tail)
+        let result = try run(arguments + subtitles + tail)
         if proRes, !result.timedOut, result.status != 0 {
-            // 没有 ProRes 硬件编码器的机器退回软件编码，参数含义相同。
-            // 直接改写 args：后面去掉字幕的重试也必须用软件编码，否则在这类机器上必然再失败一次。
+            // 仅替换 ProRes 编码器。任何重试都保留全部字幕映射。
             cleanup()
-            args = args.map { $0 == "prores_videotoolbox" ? "prores_ks" : $0 }
-            result = try run(args + subtitles + tail)
+            let args = arguments.map { $0 == "prores_videotoolbox" ? "prores_ks" : $0 }
+            return try run(args + subtitles + tail)
         }
-        if !subtitles.isEmpty, !result.timedOut, result.status != 0 {
-            // 字幕转换失败不应拖垮整个转码：去掉字幕轨重试一次，和以前的行为一致。
-            cleanup()
-            result = try run(args + tail)
-        }
-
         return result
     }
 
@@ -185,7 +188,27 @@ extension Engine {
         var height: Int?
         var fps: Double?
         var videoBitsPerSecond: Int?
+        var inspected = false
+        var videoCodec: String?
+        var audio: [String] = []
         var subtitles: [String] = []
+
+        // 仅默认档、跨容器且编码兼容时复制。显式档位和同格式重编码保持原来的含义。
+        func canRemux(from source: String, to ext: String, options: CompressionOptions) -> Bool {
+            guard inspected, options.preset == nil, source != ext,
+                  ["mp4", "mov", "m4v", "mkv"].contains(source),
+                  ["mp4", "mov", "mkv"].contains(ext),
+                  audio.allSatisfy({ $0 == "aac" || (ext == "mkv" && ["ac3","eac3","mp3","flac","opus","alac"].contains($0)) })
+            else { return false }
+            return videoCodec == "h264" || (ext == "mkv" && videoCodec == "hevc")
+        }
+
+        func matchesTracks(_ saved: MediaProbe, copied: Bool) -> Bool {
+            guard saved.inspected, saved.audio.count == audio.count, saved.subtitles.count == subtitles.count,
+                  (videoCodec == nil) == (saved.videoCodec == nil) else { return false }
+            return !copied || (saved.videoCodec == videoCodec && saved.audio == audio &&
+                saved.width == width && saved.height == height)
+        }
     }
 
     static func probeMedia(_ url: URL) throws -> MediaProbe {
@@ -215,16 +238,21 @@ extension Engine {
         if let format = root["format"] as? [String: Any], let text = format["duration"] as? String {
             probe.duration = Double(text) ?? 0
         }
-        let streams = root["streams"] as? [[String: Any]] ?? []
+        guard let streams = root["streams"] as? [[String: Any]], !streams.isEmpty else { return probe }
+        probe.inspected = true
+        func codecs(_ type: String) -> [String] {
+            streams.filter { $0["codec_type"] as? String == type }.map { $0["codec_name"] as? String ?? "unknown" }
+        }
+        probe.audio = codecs("audio")
         // 保留未知字幕的占位，后续 0:s:N 仍按输入流序号映射。
-        probe.subtitles = streams.filter { $0["codec_type"] as? String == "subtitle" }
-            .map { $0["codec_name"] as? String ?? "unknown" }
+        probe.subtitles = codecs("subtitle")
         // 与 ffmpeg 的 V:0 选流一致，忽略唱片封面和缩略图。
         if let stream = streams.first(where: { stream in
             guard stream["codec_type"] as? String == "video" else { return false }
             let flags = stream["disposition"] as? [String: Int] ?? [:]
             return ["attached_pic", "timed_thumbnails", "still_image"].allSatisfy { (flags[$0] ?? 0) == 0 }
         }) {
+            probe.videoCodec = stream["codec_name"] as? String ?? "unknown"
             probe.width = stream["width"] as? Int
             probe.height = stream["height"] as? Int
             if let rate = stream["r_frame_rate"] as? String {
@@ -252,9 +280,9 @@ extension Engine {
             case "mkv":
                 target = (codec == "mov_text" || codec == "text") ? "srt" : "copy"
             case "mp4", "mov":
-                target = text.contains(codec) ? "mov_text" : nil
+                target = codec == "mov_text" ? "copy" : (text.contains(codec) ? "mov_text" : nil)
             case "webm":
-                target = text.contains(codec) ? "webvtt" : nil
+                target = codec == "webvtt" ? "copy" : (text.contains(codec) ? "webvtt" : nil)
             default:
                 target = nil
             }

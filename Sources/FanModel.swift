@@ -34,10 +34,6 @@ final class FanModel: ObservableObject {
     var pawTarget: Int?
     var pawScheduled = false
 
-    func petalAngle(_ index: Int) -> Double {
-        FavoritePreviewGeometry.angle(index: index, count: items.count)
-    }
-
     func cancelPaw() {
         pawWork.forEach { $0.cancel() }
         pawWork.removeAll()
@@ -152,9 +148,6 @@ final class FanModel: ObservableObject {
     var debugStirringTime: Double?
     /// 花瓣依次张开的进度（0→1），由定时器驱动，不依赖 SwiftUI 隐式动画
     @Published var bloom: Double = 1
-
-    /// 面板固定尺寸；内容按花瓣数量自适应
-    static let panelSize: CGFloat = 680
 
     var petalWidth: CGFloat {
         switch items.count {

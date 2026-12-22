@@ -31,16 +31,6 @@ enum FanTheme: String, CaseIterable, Identifiable {
         }
     }
 
-    var tintLight: Color {
-        switch self {
-        case .forest: return Palette.glassTop
-        case .haze: return Color(red: 0.90, green: 0.98, blue: 1.00)
-        case .aqua: return Color(red: 0.55, green: 0.86, blue: 1.00)
-        case .mint: return Color(red: 0.58, green: 0.98, blue: 0.72)
-        case .beach: return Palette.brandHover
-        }
-    }
-
     /// 玻璃体渐变（品牌玻璃材质），与用于文字/选中的 tint 分开
     var glassTop: Color {
         switch self {
@@ -80,14 +70,6 @@ enum FanTheme: String, CaseIterable, Identifiable {
 
     /// 冥滩主题固定深色外观，并显示 BT 手印
     var isBeach: Bool { self == .beach }
-
-    var gradient: LinearGradient {
-        LinearGradient(
-            colors: [tintLight, tint],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-    }
 }
 
 // MARK: - 三种滚轮

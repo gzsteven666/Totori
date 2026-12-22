@@ -38,9 +38,7 @@ extension Engine {
         let parent = content.deletingLastPathComponent()
         switch formatExt {
         case "repack":
-            guard let ditto = Shell.which("ditto") else { throw ConversionError.toolMissing("系统缺少 ditto") }
-            let result = try Shell.run(ditto, ["-c", "-k", "--sequesterRsrc", "--keepParent", content.path, destination.path])
-            guard result.status == 0 else { throw ConversionError.failed("打包失败：\(result.stderr.suffix(200))") }
+            try convertArchive(source: content, destination: destination) { _ in }
         case "tgz":
             guard let bsdtar = Shell.which("bsdtar") else { throw ConversionError.toolMissing("系统缺少 bsdtar") }
             let result = try Shell.run(bsdtar, ["-czf", destination.path, "-C", parent.path, content.lastPathComponent])

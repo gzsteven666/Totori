@@ -1,0 +1,91 @@
+"""Compare Release checks builds. Use only a new temporary directory for outputs."""
+import argparse
+import filecmp
+import json
+from pathlib import Path
+import re
+from statistics import median
+from subprocess import check_output, run
+from tempfile import TemporaryDirectory
+
+
+def generate(root):
+    def ff(*args):
+        run(["ffmpeg", "-v", "error", "-nostdin", *args], check=True, cwd=root)
+
+    ff("-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=24:duration=12",
+       "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-pix_fmt", "yuv420p", "-g", "48", "scene.mp4")
+    for lang in ("eng", "jpn"):
+        (root / f"{lang}.srt").write_text(
+            f"1\n00:00:01,000 --> 00:00:04,500\n{lang} start\n\n"
+            f"2\n00:05:00,000 --> 00:05:05,000\n{lang} middle\n\n"
+            f"3\n00:09:55,000 --> 00:09:59,500\n{lang} end\n")
+    ff("-stream_loop", "49", "-i", "scene.mp4",
+       "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=600",
+       "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=600",
+       "-i", "eng.srt", "-i", "jpn.srt", "-map", "0:v", "-map", "1:a", "-map", "2:a",
+       "-map", "3:s", "-map", "4:s", "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=jpn",
+       "-metadata:s:s:0", "language=eng", "-metadata:s:s:1", "language=jpn",
+       "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-c:s", "mov_text", "long.mp4")
+    for name in ("small", "hd"):
+        (root / name).mkdir()
+    ff("-f", "lavfi", "-i", "testsrc2=size=640x420:rate=24:duration=25", "-threads", "4", "small/%04d.png")
+    ff("-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=24:duration=5", "-q:v", "2", "hd/%04d.jpg")
+
+
+def tracks(path):
+    data = json.loads(check_output(["ffprobe", "-v", "error", "-show_entries",
+                                    "stream=codec_type,width,height:stream_tags=language",
+                                    "-of", "json", path]))
+    streams = [(s["codec_type"], s.get("width"), s.get("height"), s.get("tags", {}).get("language", "und"))
+               for s in data["streams"]]
+    if len(streams) != 5:
+        raise ValueError(streams)
+    def extract(*args):
+        return check_output(["ffmpeg", "-v", "error", "-xerror", "-i", path, *args, "-"])
+    hashes = extract("-map", "0:v", "-map", "0:a", "-c", "copy", "-f", "streamhash")
+    subs = [extract("-map", f"0:s:{i}", "-f", "srt") for i in range(2)]
+    if len(hashes.splitlines()) != 3 or not all(subs):
+        raise ValueError("missing stream data")
+    return streams, hashes, subs
+
+
+def compare(binaries, root, name, ext, count, rounds):
+    times = [[], []]
+    video = name == "long.mp4"
+    source = root / name
+    if video:
+        expected = tracks(source)
+    for n in range(rounds):
+        with TemporaryDirectory() as temp:
+            out = [Path(temp) / str(i) for i in range(2)]
+            for i in (n % 2, 1 - n % 2):
+                flag = "--convert" if video else "--bench-batch"
+                log = check_output([binaries[i], flag, source, ext, out[i]], text=True, timeout=600)
+                value = re.search(r"（([0-9.]+) 秒）" if video else r"ms=([0-9.]+)", log)[1]
+                times[i].append(float(value) * (1000 if video else 1))
+            if video:
+                if tracks(out[1] / "long.mkv") != expected:
+                    raise ValueError("media stream, language, subtitle text or timing changed")
+            else:
+                files = sorted(p.name for p in out[0].iterdir())
+                if len(files) != count or files != sorted(p.name for p in out[1].iterdir()):
+                    raise ValueError("missing output")
+                if not all(filecmp.cmp(out[0]/f, out[1]/f, shallow=False) for f in files):
+                    raise ValueError("different image bytes")
+            print(name, n + 1, times[0][-1], times[1][-1], flush=True)
+    print(json.dumps(dict(case=name, count=count, ms=times, speedup=median(times[0])/median(times[1]))), flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("before", type=Path)
+    parser.add_argument("after", type=Path)
+    args = parser.parse_args()
+    binaries = [args.before.resolve(), args.after.resolve()]
+    with TemporaryDirectory() as temp:
+        root = Path(temp)
+        generate(root)
+        compare(binaries, root, "long.mp4", "mkv", 1, 3)
+        compare(binaries, root, "small", "jpg", 600, 3)
+        compare(binaries, root, "hd", "png", 120, 3)

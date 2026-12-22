@@ -1,5 +1,38 @@
 # 文件转换性能与回归验证
 
+## 第三轮 · 长视频和批量图片
+
+在 Apple M4、macOS 27.4、ffmpeg 9.0.1 上对比上轮 `713078d` 和本轮 SwiftPM Release 构建。每列取 3 次实际写出文件的中位数，倍数按未舍入值计算。
+
+| 输入与目标 | 上轮 | 本轮 | 倍数 |
+| --- | ---: | ---: | ---: |
+| 10 分钟 1080p24 MP4 → MKV | 39.216 秒 | 0.370 秒 | 106.00 |
+| 600 张 640×420 PNG → JPEG | 1.966 秒 | 0.642 秒 | 3.06 |
+| 120 张 1920×1080 JPEG → PNG | 6.244 秒 | 1.903 秒 | 3.28 |
+
+- 视频使用 12 秒合成画面循环 50 次，含 H.264、两条 48 kHz AAC 与两条 mov_text 字幕，每条字幕在开头、中间和末尾各有一句。计时从转换引擎开始到发布，包含探测与外部进程。前两次旧版数据先采集，随后依次运行新版、旧版、新版、新版。未清空系统缓存，磁盘速度、其他负载和输入码率会影响结果。
+- 每次新 MKV 都与源文件比较视频和两条音轨的压缩数据 SHA-256、轨道顺序、画幅、语言及两条字幕导出 SRT 后的完整文本和时间轴。另测一次 MP4 → MOV，0.488 秒，同样通过。转换字幕编码可能改变排版、样式等，测试未覆盖所有元数据或播放设备。
+- 图片每轮交替先后，计时走主窗口模型 `convertAll` 到结果发布与汇总，不含应用启动、导入、界面渲染、造样和事后读回。每轮逐个比对输出文件名、数量和字节。JPEG 本身有损，这里保证的是样本与原版本输出一致。计时后只改了花瓣进度的组范围显示。改完后另跑一次校验，MP4 → MKV 耗时 0.463 秒，600 张图片新旧结果仍逐字节相同。这次与其他检查并行，不计入上表。
+- 默认未选质量档，跨 MP4、MOV、M4V、MKV 输入到 MP4、MOV、MKV 输出时，兼容的 H.264 和 AAC 可直接复制。MKV 还接受 HEVC 和部分其他音频编码。其他情况沿用转码，速度和画质另计。主视频仍只取首条非封面轨。多轨目标 MP4、MOV、MKV、WebM 要求 ffprobe 可用，字幕无法全部映射时失败。发布前检查主视频有无、音轨和字幕数量，复制时再查分辨率和音视频编码。运行时不逐流计算校验值。AVI、WMV 沿用首音轨、无字幕的旧规则。
+- 主窗口与花瓣共用批处理。每组至多 4 张，按可用核心数限制。仅单帧、至多 1200 万像素的 JPG、JPEG、PNG、HEIC 输入和部分 ImageIO 输出可并行，组内同名拆开，其他任务逐个执行。按输入顺序收集结果，取消保留已发布文件。合并了两处转换循环、最近任务的重复数据结构及 ZIP 打包逻辑。本轮 Sources 增 215 行、删 263 行，三轮由 14,410 行降至 14,335 行。测试和基准另计。
+- 新增属性检查覆盖复制资格、缺轨拒绝、重试保留字幕、不同批量大小、取消、同名和保留原件。Z3 共 16 项断言的否定不可满足、5 项旧假设有反例。旧逻辑在普通编码失败、有一条字幕且没有超时时可删除字幕重试。新模型验证全量映射、最多一次软件回退、批次剩余量递减、槽位有序及取消时分区完整。假定调度器对每个下标执行一次，未验证所有线程交错。
+
+### 复现长视频与批量测试
+
+需要 Swift、ffmpeg（含 libx264）、ffprobe 和数 GB 临时空间。脚本对视频也采用交替顺序，JSON 中 ms 的两行依次为基线和新版。
+
+```sh
+set -eu
+base=$(mktemp -d)
+git archive 713078d | tar -x -C "$base"
+cp Checks/BatchBench.swift Checks/ChecksMain.swift "$base/Checks/"
+(cd "$base" && swift build -c release)
+swift build -c release
+python3 scripts/bench-long.py "$base/.build/release/Totori" .build/release/Totori
+```
+
+下方保留前两轮的测量记录，复测时当前工作树包含第三轮改动。
+
 ## 第二轮 · 实际文件转换
 
 本轮与上一轮提交 `14af837` 比较。两侧使用相同的开发命令入口与 SwiftPM Release 设置。输入是合成后写到磁盘的真实文件，包括 3840×2160 带噪测试图、3 秒 720p/24 视频、10 秒音频、12 页 A4 PDF 和 4 份中文 DOCX。每项先预热一对，再交替顺序运行 5 对，表中为各自中位数。
@@ -37,7 +70,7 @@
 set -eu
 base=$(mktemp -d)
 git archive 14af837 | tar -x -C "$base"
-cp Checks/ChecksMain.swift "$base/Checks/"
+cp Checks/BatchBench.swift Checks/ChecksMain.swift "$base/Checks/"
 (cd "$base" && swift build -c release && cp Resources/fonts.conf .build/release/)
 swift build -c release
 cp Resources/fonts.conf .build/release/
@@ -74,7 +107,7 @@ scripts/bench-formats.sh 4e74300
 scripts/bench-formats.sh
 base=$(mktemp -d)
 git archive 4e74300 | tar -x -C "$base"
-cp Checks/FormatBench.swift "$base/Checks/"
+cp Checks/BatchBench.swift Checks/FormatBench.swift "$base/Checks/"
 sed '/if CommandLine.arguments.contains("--properties") {/,/^    }$/d' Checks/ChecksMain.swift > "$base/Checks/ChecksMain.swift"
 (cd "$base" && swift run -c release Totori --bench-available)
 swift run -c release Totori --bench-available
@@ -88,7 +121,7 @@ swift run -c release Totori --bench-available
 
 | 提交 | 生成或穷举的情形 | 仍依赖其他验证 |
 |---|---|---|
-| 4e74300 | 长错误尾部、缺失音视频流、ProRes 和字幕重试 108 种状态组合 | 真实硬件失败由模拟返回值代替 |
+| 4e74300 | 长错误尾部、缺失音视频流、ProRes 重试与字幕保留 36 种状态组合 | 真实硬件失败由模拟返回值代替 |
 | c993f7d、8c8b8f5、fab6f79 | HUD 显隐和进度、旧计时器、新旧拖拽计数与文件数量 | 另跑拖拽模拟，未测 CPU |
 | b1e2e85 | 面板、窗口标识和标题组合 | 未在真实菜单关闭后重开窗口 |
 | 3daed2a、caf8938、caf360a、24ea09a | 文件头、TS 长度、编码能力、混合批次、重复和换序、ODS/ODP、GIF 失效 | 目录过滤不能保证任意文件可解码 |
@@ -108,7 +141,7 @@ swift run -c release Totori --bench-available
 - 裁剪按轴独立计算。最小长度在 [0,1] 内时，区间包含裁到边界后的两端且不越界。旧实现从 0.99 拖到 1，最小长度 0.02 导致右端为 1.01。
 - 码率在 0.5 至 50 Mbps 之间。源为 100 kbps、估算为 800 kbps 时会得到 500 kbps，推翻了无条件不超过源码率的说法。保留既有下限策略。
 - 字幕从已读数和已保留数均为零开始，归纳步保证保留数不超过已读数，每步最多加一。实际参数序号另由 Swift 测试核对。
-- 转码初始最多有软件编码和去字幕两次回退，每次消耗一个选项。模型证明预算递减。实际分支的终止和编码器由穷举测试核对。
+- ProRes 硬件编码失败且未超时时允许一次软件重试，两次使用相同字幕映射。实际分支的终止和编码器由穷举测试核对。
 
 ## 本机复验
 

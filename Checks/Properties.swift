@@ -10,6 +10,8 @@ enum Properties {
         defer { try? FileManager.default.removeItem(at: root) }
         try catalog(root)
         media()
+        remux()
+        try batches(root)
         try streamOrder()
         try pages(root)
         documents(root)
@@ -137,6 +139,95 @@ enum Properties {
         print("PASS image crop, redaction and source preservation")
     }
 
+    static func remux() {
+        for codec in ["h264","hevc","vp9"] {
+            for audio in [[], ["aac"], ["aac","aac"], ["flac","opus"], ["unknown"]] {
+                for ext in ["mp4","mov","mkv","webm","prores","hevc"] {
+                    var info = Engine.MediaProbe()
+                    info.inspected = true
+                    info.videoCodec = codec
+                    info.audio = audio
+                    info.subtitles = ["subrip","ass"]
+                    for preset in CompressionPreset.allCases {
+                        precondition(!info.canRemux(from: "m4v", to: ext, options: .make(preset)))
+                    }
+                    let compatible = ext == "mkv" ? codec != "vp9" && !audio.contains("unknown")
+                        : ["mp4","mov"].contains(ext) && codec == "h264" && audio.allSatisfy { $0 == "aac" }
+                    precondition(info.canRemux(from: "m4v", to: ext, options: .none) == compatible)
+                    precondition(!info.canRemux(from: ext, to: ext, options: .none))
+                    precondition(info.matchesTracks(info, copied: true))
+                    var saved = info
+                    saved.subtitles.removeLast()
+                    precondition(!info.matchesTracks(saved, copied: false))
+                    saved = info
+                    saved.audio.append("aac")
+                    precondition(!info.matchesTracks(saved, copied: true))
+                    saved = info
+                    saved.width = 128
+                    precondition(!info.matchesTracks(saved, copied: true))
+                }
+            }
+        }
+        print("PASS remux eligibility and missing tracks")
+    }
+
+    static func batches(_ root: URL) throws {
+        let jpg = FormatCatalog.images.first { $0.ext == "jpg" }!
+        let fm = FileManager.default
+        let ctx = CGContext(data: nil, width: 128, height: 80, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        var inputs = [URL]()
+        for i in 0..<13 {
+            let url = root.appendingPathComponent("图组-\(i).png")
+            ctx.setFillColor(CGColor(gray: CGFloat(i) / 13, alpha: 1))
+            ctx.fill(CGRect(x: 0,y: 0,width: 128,height: 80))
+            try Engine.writeBitmap(ctx.makeImage()!, to: url)
+            inputs.append(url)
+        }
+        let original = try inputs.map { try Data(contentsOf: $0) }
+        let reference = try inputs.map { source in
+            let out = try Engine.convert(source: source, format: jpg, to: root.appendingPathComponent("串行")) { _ in }
+            return try Data(contentsOf: out)
+        }
+        for n in [1,2,3,4,5,9,13] {
+            let token = ConversionCancellation()
+            let urls = Array(inputs.prefix(n))
+            var cursor = 0
+            let results = ConversionService.batch(urls, format: jpg, options: .none, cancellation: token,
+                start: { range in
+                    precondition(range.lowerBound == cursor && (1...4).contains(range.count))
+                    cursor = range.upperBound
+                }, finish: { end, items in
+                    precondition(end == cursor && items.allSatisfy(\.ok))
+                })
+            precondition(results.map(\.source) == urls && Set(results.compactMap(\.output)).count == n)
+            for (i,item) in results.enumerated() {
+                let data = try Data(contentsOf: item.output!)
+                precondition(data == reference[i], "串并行输出不一致：\(n) / \(i)")
+            }
+        }
+        let token = ConversionCancellation()
+        let stopped = ConversionService.batch(inputs, format: jpg, options: .none, cancellation: token,
+                                               finish: { _,_ in token.cancel() })
+        let done = stopped.prefix(while: \.ok).count
+        precondition((1...4).contains(done) && stopped.count == inputs.count && stopped.dropFirst(done).allSatisfy(\.cancelled))
+        let compressed = ConversionService.batch(inputs, format: jpg, options: .make(.balanced),
+                                                  cancellation: ConversionCancellation(), compress: true)
+        precondition(compressed.allSatisfy { $0.keptOriginal || ($0.ok && $0.outputSummary?.isSmaller == true) })
+        let current = try inputs.map { try Data(contentsOf: $0) }
+        precondition(current == original)
+        let duplicate = root.appendingPathComponent("另一个/图组-0.png")
+        try fm.createDirectory(at: duplicate.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.copyItem(at: inputs[1], to: duplicate)
+        let collision = [inputs[0], duplicate]
+        precondition(ConversionService.imageWidth(collision[...], format: jpg, cancellation: ConversionCancellation()) == 1)
+        let dest = root.appendingPathComponent("同名")
+        let pair = ConversionService.batch(collision, format: jpg, options: .none,
+                                           cancellation: ConversionCancellation(), directory: { _ in dest })
+        precondition(pair.compactMap { $0.output?.lastPathComponent } == ["图组-0.jpg","图组-0 2.jpg"])
+        print("PASS batch ordering, cancellation, compression and collisions")
+    }
+
     static func streamOrder() throws {
         let video: [String: Any] = ["codec_type":"video", "width":1920, "height":1080]
         let audio = ["codec_type":"audio", "codec_name":"aac"]
@@ -208,10 +299,10 @@ enum Properties {
                 }
             }
         }
-        // 每轮结果取成功、失败或超时，穷举三次尝试的所有组合。
+        // 每轮结果取成功、失败或超时，穷举硬件和软件重试。
         for pro in [false,true] {
             for sub in [false,true] {
-                for scenario in 0..<27 {
+                for scenario in 0..<9 {
                     var attempts = [[String]](), removed = 0, code = scenario
                     let encoder = pro ? "prores_videotoolbox" : "other"
                     let result = Engine.runMedia([encoder], proRes: pro, subtitles: sub ? ["sub"] : [],
@@ -221,14 +312,14 @@ enum Properties {
                         code /= 3
                         return Shell.Result(status: state == 0 ? 0 : 1, stdout: "", stderr: "", timedOut: state == 2)
                     }
-                    let states = [scenario % 3, scenario / 3 % 3, scenario / 9]
-                    let limit = 1 + (pro ? 1 : 0) + (sub ? 1 : 0)
-                    let count = min(limit, (states.firstIndex { $0 != 1 } ?? 3) + 1)
+                    let states = [scenario % 3, scenario / 3]
+                    let limit = pro ? 2 : 1
+                    let count = min(limit, (states.firstIndex { $0 != 1 } ?? 2) + 1)
                     precondition(attempts.count == count && removed == count - 1)
                     precondition(result.timedOut == (states[count - 1] == 2))
                     for (i,args) in attempts.enumerated() {
                         precondition(args.first == (pro && i > 0 ? "prores_ks" : encoder))
-                        precondition(args.contains("sub") == (sub && i < limit - 1))
+                        precondition(args.contains("sub") == sub)
                         precondition(args.last == "out")
                     }
                 }
@@ -253,7 +344,8 @@ enum Properties {
                     precondition(args.count == indices.count * 4)
                     for (i,j) in indices.enumerated() {
                         let mkv = tracks[j] == "mov_text" ? "srt" : "copy"
-                        let codec = container == "mkv" ? mkv : (container == "webm" ? "webvtt" : "mov_text")
+                        let target = container == "webm" ? "webvtt" : "mov_text"
+                        let codec = container == "mkv" ? mkv : (tracks[j] == target ? "copy" : target)
                         precondition(Array(args[i*4..<i*4+4]) == ["-map","0:s:\(j)","-c:s:\(i)",codec])
                     }
                 }

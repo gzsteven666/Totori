@@ -108,7 +108,6 @@ final class ComparisonModel: ObservableObject {
     @Published private(set) var selectedIndex: Int
     var source: URL { pairs.indices.contains(selectedIndex) ? pairs[selectedIndex].source : URL(fileURLWithPath: "/") }
     var output: URL { pairs.indices.contains(selectedIndex) ? pairs[selectedIndex].output : URL(fileURLWithPath: "/") }
-    var batchCount: Int { pairs.count }
     var canMovePrevious: Bool { selectedIndex > 0 && !pairs.isEmpty }
     var canMoveNext: Bool { selectedIndex + 1 < pairs.count }
     var positionText: String { "第 \(selectedIndex + 1) / \(pairs.count) 张" }

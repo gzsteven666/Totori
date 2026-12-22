@@ -57,12 +57,28 @@ after = If(keep, k + 1, k)
 check("subtitle: induction", And(after >= 0, after <= i + 1, Or(after == k, after == k + 1)),
       i >= 0, k >= 0, k <= i)
 
-# Each retry consumes one of the two fallback choices. Success and timeout terminate.
-pro, subs, failed, timeout = map(Bool, ("pro", "subs", "failed", "timeout"))
-retry = And(failed, Not(timeout), Or(pro, subs))
-budget = If(pro, 1, 0) + If(subs, 1, 0)
-remaining = If(And(pro, subs), 1, 0)
-check("retry: decreases", Implies(retry, And(remaining == budget - 1, remaining >= 0)))
+# Four arguments per retained subtitle. The full-map guard rejects any skipped track.
+check("subtitle: full mapping forces every step", And(keep, k == i),
+      i >= 0, k >= 0, k <= i, 4 * after == 4 * (i + 1))
+
+pro, failed, timeout = map(Bool, ("pro", "failed", "timeout"))
+retry = And(failed, Not(timeout), pro)
+old_count = If(And(failed, Not(timeout), Not(pro), k > 0), 0, k)
+check("legacy retry preserves subtitles", old_count == k, k == 1, counterexample=True)
+# Hardware is the only retryable encoder. On retry it is replaced by software.
+next_pro = And(pro, Not(retry))
+check("retry: no second retry", Not(And(retry, next_pro)))
+
+# Contiguous image groups. Each iteration writes offset exactly once (dispatch contract).
+base, width, total, x, y = Ints("base width total x y")
+group = [0 <= base, base < total, 1 <= width, width <= 4, width <= total - base]
+stop = base + width
+check("batch: strictly less work", And(0 <= total - stop, total - stop < total - base), *group)
+check("batch: distinct ordered slots", And(base <= base + x, base + x < base + y, base + y < total),
+      *group, 0 <= x, x < y, y < width)
+check("batch: prefix, group and cancelled suffix partition",
+      If(x < base, 1, 0) + If(And(x >= base, x < stop), 1, 0) + If(x >= stop, 1, 0) == 1,
+      *group, 0 <= x, x < total)
 
 # PDF batches. Each non-empty flush publishes progress for contiguous pages in source order.
 pages, end, batch, offset = Ints("pages end batch offset")

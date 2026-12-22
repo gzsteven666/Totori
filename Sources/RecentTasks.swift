@@ -1,33 +1,8 @@
 import Foundation
 import Combine
 
-/// 最近任务只保存本次运行的路径和结果文字，不保存图片、重试闭包或磁盘历史。
-struct RecentTaskItem: Identifiable, Sendable {
-    let id = UUID()
-    let source: URL
-    var output: URL? = nil
-    var error: String? = nil
-    var cancelled = false
-    var keptOriginal = false
-
-    /// 使用执行完成时的结果快照，清空主列表不会影响历史中的源文件对应关系。
-    init(result: ConversionResult) {
-        source = result.source
-        output = result.output
-        error = result.error
-        cancelled = result.cancelled
-    }
-
-    /// 花瓣工作队列也使用同一种结果表示，保留压缩无收益时的正常结束状态。
-    init(source: URL, output: URL? = nil, error: String? = nil,
-         cancelled: Bool = false, keptOriginal: Bool = false) {
-        self.source = source
-        self.output = output
-        self.error = error
-        self.cancelled = cancelled
-        self.keptOriginal = keptOriginal
-    }
-}
+// 历史和本次执行共用值快照，不持有图片或重试闭包。
+typealias RecentTaskItem = ConversionResult
 
 struct RecentTaskRecord: Identifiable, Sendable {
     enum Origin: String, Sendable {
