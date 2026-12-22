@@ -86,7 +86,7 @@ extension Engine {
             throw ConversionError.unsupported("暂不支持输出为 \(format.name)")
         }
 
-        let subtitles = subtitleArguments(container: container, codecs: try probeSubtitleCodecs(source))
+        let subtitles = subtitleArguments(container: container, codecs: info.subtitles)
         let isCover = ["png", "jpg"].contains(format.ext)
         let frame = destination.deletingLastPathComponent().appendingPathComponent("frame-\(UUID().uuidString).tiff")
         let output = isCover ? frame : destination
@@ -122,7 +122,7 @@ extension Engine {
         guard result.status == 0, FileManager.default.fileExists(atPath: output.path) else {
             throw ConversionError.failed(mediaError(result.stderr, isCover: isCover))
         }
-        if isCover { try writeCoverFrame(frame, ext: format.ext, to: destination) }
+        if isCover { try writeCoverFrame(frame, to: destination) }
         progress(1.0)
     }
 
@@ -170,16 +170,12 @@ extension Engine {
     }
 
     /// 把 ffmpeg 截出的 TIFF 帧存成 PNG / JPEG（质量 0.92）
-    private static func writeCoverFrame(_ frame: URL, ext: String, to destination: URL) throws {
-        let type = (ext == "jpg" ? UTType.jpeg : UTType.png).identifier as CFString
+    private static func writeCoverFrame(_ frame: URL, to destination: URL) throws {
         guard let input = CGImageSourceCreateWithURL(frame as CFURL, nil),
-              let image = CGImageSourceCreateImageAtIndex(input, 0, nil),
-              let output = CGImageDestinationCreateWithURL(destination as CFURL, type, 1, nil) else {
+              let image = CGImageSourceCreateImageAtIndex(input, 0, nil) else {
             throw ConversionError.failed("截取封面失败")
         }
-        let properties: [CFString: Any] = ext == "jpg" ? [kCGImageDestinationLossyCompressionQuality: 0.92] : [:]
-        CGImageDestinationAddImage(output, image, properties as CFDictionary)
-        guard CGImageDestinationFinalize(output) else { throw ConversionError.failed("截取封面失败") }
+        try writeBitmap(image, to: destination, jpegQuality: 0.92)
     }
 
     /// ffprobe 读到的源文件信息；读不到的字段保持 nil / 0，调用方各自回退。
@@ -189,14 +185,16 @@ extension Engine {
         var height: Int?
         var fps: Double?
         var videoBitsPerSecond: Int?
+        var subtitles: [String] = []
     }
 
     static func probeMedia(_ url: URL) throws -> MediaProbe {
         guard let ffprobe = Shell.which("ffprobe") else { return MediaProbe() }
         do {
             let result = try Shell.run(ffprobe, [
-                "-v", "error", "-select_streams", "V:0",
-                "-show_entries", "stream=width,height,r_frame_rate,bit_rate:format=duration",
+                "-v", "error",
+                "-show_entries", "stream=codec_type,codec_name,width,height,r_frame_rate,bit_rate:" +
+                    "stream_disposition=attached_pic,timed_thumbnails,still_image:format=duration",
                 "-of", "json", url.path,
             ], captureOutput: true)
             guard result.status == 0 else { return MediaProbe() }
@@ -217,7 +215,16 @@ extension Engine {
         if let format = root["format"] as? [String: Any], let text = format["duration"] as? String {
             probe.duration = Double(text) ?? 0
         }
-        if let stream = (root["streams"] as? [[String: Any]])?.first {
+        let streams = root["streams"] as? [[String: Any]] ?? []
+        // 保留未知字幕的占位，后续 0:s:N 仍按输入流序号映射。
+        probe.subtitles = streams.filter { $0["codec_type"] as? String == "subtitle" }
+            .map { $0["codec_name"] as? String ?? "unknown" }
+        // 与 ffmpeg 的 V:0 选流一致，忽略唱片封面和缩略图。
+        if let stream = streams.first(where: { stream in
+            guard stream["codec_type"] as? String == "video" else { return false }
+            let flags = stream["disposition"] as? [String: Int] ?? [:]
+            return ["attached_pic", "timed_thumbnails", "still_image"].allSatisfy { (flags[$0] ?? 0) == 0 }
+        }) {
             probe.width = stream["width"] as? Int
             probe.height = stream["height"] as? Int
             if let rate = stream["r_frame_rate"] as? String {
@@ -230,22 +237,6 @@ extension Engine {
             }
         }
         return probe
-    }
-
-    static func probeSubtitleCodecs(_ url: URL) throws -> [String] {
-        guard let ffprobe = Shell.which("ffprobe") else { return [] }
-        do {
-            let result = try Shell.run(ffprobe, ["-v", "error", "-select_streams", "s",
-                                                 "-show_entries", "stream=codec_name", "-of", "csv=p=0", url.path],
-                                       captureOutput: true)
-            guard result.status == 0 else { return [] }
-            return result.stdout.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-                .filter { !$0.isEmpty }
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            return []
-        }
     }
 
     /// 各容器能保留的字幕：MKV 几乎全部可原样复制（mov_text 转 SRT）；

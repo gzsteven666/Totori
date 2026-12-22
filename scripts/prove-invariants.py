@@ -1,7 +1,8 @@
 """Run with uv run --no-project --with z3-solver==4.13.4.0 scripts/prove-invariants.py.
 These are models of the Swift rules, not a verified translation of Swift.
 """
-from z3 import And, Bool, If, Implies, Ints, Not, Or, RealVal, Reals, Solver, sat, unsat
+from z3 import (And, Bool, FPVal, Float64, If, Implies, Ints, Not, Or, RealVal, Reals, RNE,
+                Solver, fpAdd, fpDiv, fpEQ, fpMul, sat, unsat)
 
 
 def check(name, claim, *assumptions, counterexample=False):
@@ -62,3 +63,38 @@ retry = And(failed, Not(timeout), Or(pro, subs))
 budget = If(pro, 1, 0) + If(subs, 1, 0)
 remaining = If(And(pro, subs), 1, 0)
 check("retry: decreases", Implies(retry, And(remaining == budget - 1, remaining >= 0)))
+
+# PDF batches. Each non-empty flush publishes progress for contiguous pages in source order.
+pages, end, batch, offset = Ints("pages end batch offset")
+completed = end - batch + offset + 1
+window = [1 <= batch, batch <= 3, batch <= end, end <= pages, 0 <= offset, offset < batch]
+check("PDF: batch bounds", And(1 <= completed, completed <= end,
+                              Implies(offset == batch - 1, completed == end)), *window)
+check("PDF: first page after flush", completed == end - batch + 1, *window, offset == 0)
+check("PDF: increasing progress", 5 * pages + 95 * completed > 5 * pages + 95 * (completed - 1), *window)
+
+# The actual Double evaluation order matters. Test IEEE binary64 with round-to-nearest-even.
+
+
+def double(n):
+    return FPVal(n, Float64())
+
+
+def progress(n, old):
+    a, b, count = double(0.05), double(0.95), double(n)
+    mode = RNE()
+    step = (fpDiv(mode, fpMul(mode, b, count), count) if old else
+            fpMul(mode, b, fpDiv(mode, count, count)))
+    return fpAdd(mode, a, step)
+
+
+check("old PDF progress at 3 pages", fpEQ(progress(3, True), double(1)), counterexample=True)
+check("PDF completion at 1..128 pages", And(*[fpEQ(progress(n, False), double(1)) for n in range(1, 129)]))
+
+# Old cache stored a stamp only after conversion. A replacement during conversion could
+# get a hit despite the result coming from a different source. Stamps are observations,
+# not a claim that matching metadata guarantees identical file content.
+before, after, lookup = Ints("before after lookup")
+check("old snapshot: replacement", Implies(after == lookup, before == lookup),
+      before == 1, after == 2, counterexample=True)
+check("pre-conversion snapshot: replacement", Not(before == lookup), before != after, lookup == after)

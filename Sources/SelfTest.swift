@@ -430,7 +430,7 @@ enum SelfTest {
             let capped = Engine.adaptiveVideoBitrate(width: 1920, height: 1080, fps: 30, sourceBitsPerSecond: 2_000_000, bitsPerPixel: 0.1)
             let floor = Engine.adaptiveVideoBitrate(width: 160, height: 120, fps: 15, sourceBitsPerSecond: nil, bitsPerPixel: 0.1)
             let parsed = Engine.parseProbe(json: """
-                {"streams":[{"width":1280,"height":720,"r_frame_rate":"30000/1001","bit_rate":"3500000"}],
+                {"streams":[{"codec_type":"video","width":1280,"height":720,"r_frame_rate":"30000/1001","bit_rate":"3500000"}],
                  "format":{"duration":"12.5"}}
                 """)
             let ok = (5_500_000...6_900_000).contains(hd) && uhd > 20_000_000 && sd < 1_500_000

@@ -10,6 +10,10 @@ enum Properties {
         defer { try? FileManager.default.removeItem(at: root) }
         try catalog(root)
         media()
+        try streamOrder()
+        try pages(root)
+        documents(root)
+        try edits(root)
         interaction()
         geometry()
         try spreadsheets(root)
@@ -84,6 +88,109 @@ enum Properties {
         model.files.append(InputFile.make(urls[5]))
         precondition(!model.availableFormats.contains { $0.ext == "docx" })
         print("PASS catalog")
+    }
+
+    static func documents(_ root: URL) {
+        let names = ["one.docx","two.odt","three.pdf","four.svg","five.xlsx","a/六.docx","b/六.odt","img.jpg"]
+        let urls = names.map { root.appendingPathComponent($0) }
+        for format in ["png","jpg","pdf","txt"] {
+            for layout in SpreadsheetPDFLayout.allCases {
+                for order in [urls, Array(urls.reversed())] {
+                    let (intermediate, plan) = DocumentPrefetch.plan(sources: order, ext: format, layout: layout)
+                    let toPages = ["png","jpg"].contains(format)
+                    precondition(intermediate == (toPages ? "pdf" : format))
+                    let unique = order.filter { ["one","two","five"].contains($0.deletingPathExtension().lastPathComponent) }
+                    var expected = unique
+                    if layout == .fitWidth && intermediate == "pdf" { expected.removeAll { $0.pathExtension == "xlsx" } }
+                    if format == "pdf" { expected = order.filter { expected.contains($0) || $0.pathExtension == "pdf" } }
+                    precondition(plan == expected, "\(format) \(layout) \(plan)")
+                }
+            }
+        }
+        print("PASS batch exclusions and layout")
+    }
+
+    static func edits(_ root: URL) throws {
+        for ext in ["png","jpg","tiff"] {
+            let url = root.appendingPathComponent("编辑.原件." + ext)
+            let ctx = CGContext(data: nil, width: 100, height: 60, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: 100, height: 60))
+            try Engine.writeBitmap(ctx.makeImage()!, to: url)
+            let original = try Data(contentsOf: url)
+            let image = NSImage(contentsOf: url)!
+            let crop = CropModel(url: url, image: image)
+            crop.selection = CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
+            let redaction = RedactModel(url: url, image: image)
+            redaction.rects = [crop.selection]
+            let cropped = try crop.performCrop()
+            let masked = try redaction.render()
+            precondition(SelfTest.imagePixelSize(cropped) == CGSize(width: 50, height: 30))
+            precondition(SelfTest.imagePixelSize(masked) == CGSize(width: 100, height: 60))
+            let bitmap = NSBitmapImageRep(data: try Data(contentsOf: masked))!
+            precondition(bitmap.colorAt(x: 50, y: 30)!.brightnessComponent < 0.1)
+            precondition(bitmap.colorAt(x: 5, y: 5)!.brightnessComponent > 0.9)
+            let unchanged = try Data(contentsOf: url)
+            precondition(original == unchanged)
+        }
+        print("PASS image crop, redaction and source preservation")
+    }
+
+    static func streamOrder() throws {
+        let video: [String: Any] = ["codec_type":"video", "width":1920, "height":1080]
+        let audio = ["codec_type":"audio", "codec_name":"aac"]
+        let subs = ["ass","subrip","webvtt"].map { ["codec_type":"subtitle", "codec_name":$0] }
+        for flag in ["attached_pic","timed_thumbnails","still_image"] {
+            let cover: [String: Any] = ["codec_type":"video", "width":24, "disposition":[flag:1]]
+            for n in 0...subs.count {
+                for i in 0...n {
+                    var streams: [[String:Any]] = Array(subs.prefix(n))
+                    streams.insert(audio, at: i)
+                    streams.insert(cover, at: i)
+                    streams.append(video)
+                    let data = try JSONSerialization.data(withJSONObject: ["streams":streams])
+                    let info = Engine.parseProbe(json: String(decoding: data, as: UTF8.self))
+                    precondition(info.width == 1920 && info.height == 1080)
+                    precondition(info.subtitles == subs.prefix(n).compactMap { $0["codec_name"] })
+                }
+            }
+        }
+        print("PASS probe stream order")
+    }
+
+    static func pages(_ root: URL) throws {
+        let fm = FileManager.default
+        for count in [1,2,3,4,10] {
+            let source = root.appendingPathComponent("卷.一-\(count).pdf")
+            precondition(SelfTest.makeTextPDF(at: source, pages: (1...count).map { "第\($0)页" }))
+            for ext in ["jpg","png"] {
+                let format = FormatCatalog.documents.first { $0.ext == ext }!
+                var values = [Double]()
+                let output = try Engine.convert(source: source, format: format, to: root) { values.append($0) }
+                precondition(values == values.sorted() && values.last == 1, "\(count) \(values)")
+                let images = count == 1 ? [output] : try fm.contentsOfDirectory(at: output, includingPropertiesForKeys: nil)
+                precondition(images.count == count)
+                for (i,url) in images.sorted(by: { $0.path < $1.path }).enumerated() {
+                    let suffix = String(format: "%0*d", String(count).count, i+1)
+                    let base = source.deletingPathExtension().lastPathComponent
+                    let expected = count == 1 ? base : base + "-" + suffix
+                    precondition(url.lastPathComponent == expected + "." + ext)
+                    precondition(SelfTest.imagePixelSize(url) == CGSize(width:1190, height:1684))
+                }
+                let cancel = ConversionCancellation()
+                let before = try fm.contentsOfDirectory(atPath: root.path).sorted()
+                do {
+                    _ = try Engine.convert(source: source, format: format, to: root, cancellation: cancel) { value in
+                        if value > 0.05 { cancel.cancel() }
+                    }
+                    preconditionFailure("cancelled pages published")
+                } catch is CancellationError {}
+                let after = try fm.contentsOfDirectory(atPath: root.path).sorted()
+                precondition(before == after)
+            }
+        }
+        print("PASS PDF page naming, progress and cancellation")
     }
 
     static func media() {
@@ -293,8 +400,8 @@ enum Properties {
                     let label = "\(depth) \(space) EXIF=\(orientation)"
                     precondition(image.width == (orientation >= 5 ? 24 : 48), label)
                     precondition(image.bitsPerComponent == depth && image.colorSpace?.name == space, label)
-                    let baked = Engine.orientationBaked(source) ?? source
-                    precondition(CGImageSourceCreateImageAtIndex(baked, 0, nil)?.width == image.width, label)
+                    let baked = Engine.orientationBaked(source) ?? CGImageSourceCreateImageAtIndex(source, 0, nil)
+                    precondition(baked?.width == image.width, label)
                 }
                 let original = try Data(contentsOf: url)
                 let output = try Engine.convert(source: url, format: FormatCatalog.images.first { $0.ext == "tiff" }!,

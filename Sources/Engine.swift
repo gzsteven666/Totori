@@ -83,9 +83,10 @@ enum Engine {
                                                    pageBaseName: source.deletingPathExtension().lastPathComponent,
                                                    layout: options.spreadsheetPDFLayout, progress: progress)
                 if produced != pending { target = directory.appendingPathComponent(folderName, isDirectory: true) }
-            case .document where usesPDFRenderer(source: input, ext: ext):
-                try convertPDF(source: input, ext: ext, destination: pending,
-                               pageBaseName: source.deletingPathExtension().lastPathComponent, progress: progress)
+            case .document where detected == "pdf" && ext == "txt":
+                progress(0.05)
+                try extractPDFText(source: input, destination: pending)
+                progress(1)
             case .document:
                 try convertDocument(source: input, ext: ext, destination: pending,
                                     layout: options.spreadsheetPDFLayout, progress: progress)

@@ -8,6 +8,19 @@ import Darwin
 extension Engine {
     // MARK: 图片
 
+    /// 单张位图写出。编辑器保留系统默认质量，页面和封面沿用各自的 JPEG 参数。
+    static func writeBitmap(_ image: CGImage, to url: URL, jpegQuality: Double? = nil) throws {
+        let type = UTType(filenameExtension: url.pathExtension.lowercased()) ?? .png
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil) else {
+            throw ConversionError.failed("无法写出图片：\(url.lastPathComponent)")
+        }
+        let options = jpegQuality.flatMap { type == .jpeg ? [kCGImageDestinationLossyCompressionQuality: $0] : nil }
+        CGImageDestinationAddImage(dest, image, options as CFDictionary?)
+        guard CGImageDestinationFinalize(dest) else {
+            throw ConversionError.failed("写出失败：\(url.lastPathComponent)")
+        }
+    }
+
     static func convertImage(source: URL,
                                      ext: String,
                                      destination: URL,
@@ -21,26 +34,40 @@ extension Engine {
             throw ConversionError.failed("无法读取图片：\(source.lastPathComponent)")
         }
 
+        // 只生成一次缩略图。直接交给目标编码器，省去中间 PNG 的压缩和再次解码。
+        let pixelOnly = ["avif", "jp2"].contains(ext)
+        let thumb = downscaled(imageSource, maxSide: options.maxSide)
+            ?? ((pixelOnly || ext == "webp") ? orientationBaked(imageSource) : nil)
         if ext == "webp" {
             guard let cwebp = Shell.which("cwebp") else {
                 throw ConversionError.toolMissing("需要 cwebp 才能输出 WebP（brew install webp）")
             }
-            let temp = URL(fileURLWithPath: NSTemporaryDirectory())
-                .appendingPathComponent("totori-\(UUID().uuidString).png")
+            let temp = destination.deletingLastPathComponent().appendingPathComponent("\(UUID().uuidString).png")
             defer { try? FileManager.default.removeItem(at: temp) }
-            // cwebp 不读 PNG 里的 EXIF 方向标记，必须先把方向烘焙进像素，否则竖拍照片会横过来。
-            let working = downscaled(imageSource, maxSide: options.maxSide)
-                ?? orientationBaked(imageSource) ?? imageSource
-            try ConversionCancellation.current?.check()
-            try writeImage(imageSource: working, to: temp, type: .png,
+            let quality = String(Int(min(1, max(0, options.jpegQuality)) * 100))
+            func encode(_ input: URL) throws -> Shell.Result {
+                try Shell.run(cwebp, ["-quiet", "-q", quality, "-mt", "-o", destination.path, input.path])
+            }
+            // cwebp 默认不带元数据。限单帧、无方向变换的普通 RGB PNG，失败仍走 ImageIO。
+            if thumb == nil, !stripMetadata, options.maxSide == nil,
+               CGImageSourceGetType(imageSource) == UTType.png.identifier as CFString,
+               CGImageSourceGetCount(imageSource) == 1,
+               let props = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any],
+               (props[kCGImagePropertyOrientation] as? Int ?? 1) == 1,
+               props[kCGImagePropertyDepth] as? Int == 8, props[kCGImagePropertyColorModel] as? String == "RGB",
+               props[kCGImagePropertyHasAlpha] as? Bool != true,
+               try encode(source).status == 0 {
+                progress(1)
+                return
+            }
+            try writeImage(imageSource: imageSource, thumbnail: thumb, to: temp, type: .png,
                            quality: 1.0, flattened: stripMetadata)
             progress(0.4)
-            let quality = String(Int(min(1, max(0, options.jpegQuality)) * 100))
-            let result = try Shell.run(cwebp, ["-quiet", "-q", quality, "-mt", "-o", destination.path, temp.path])
+            let result = try encode(temp)
             guard result.status == 0 else {
                 throw ConversionError.failed("WebP 编码失败：\(result.stderr.suffix(300))")
             }
-            progress(1.0)
+            progress(1)
             return
         }
 
@@ -60,20 +87,14 @@ extension Engine {
         default:     type = UTType(filenameExtension: ext) ?? .png
         }
 
-        // AVIF 不保留 EXIF 方向标记、JP2 编码器不接受“从数据源直接复制”，
-        // 这两种格式先烘焙方向，再写入解码后的像素。
-        let pixelOnly = ["avif", "jp2"].contains(ext)
-        let working = downscaled(imageSource, maxSide: options.maxSide)
-            ?? (pixelOnly ? orientationBaked(imageSource) : nil) ?? imageSource
-        try ConversionCancellation.current?.check()
-        try writeImage(imageSource: working, to: destination, type: type,
+        try writeImage(imageSource: imageSource, thumbnail: thumb, to: destination, type: type,
                        quality: options.jpegQuality, flattened: stripMetadata,
                        decodedPixels: pixelOnly)
         progress(1.0)
     }
 
-    /// EXIF 方向不是 1 时，返回方向已转正、像素尺寸不变的数据源；无需处理时返回 nil。
-    static func orientationBaked(_ source: CGImageSource) -> CGImageSource? {
+    /// EXIF 方向不是 1 时，返回按原始分辨率转正的位图；无需处理时返回 nil。
+    static func orientationBaked(_ source: CGImageSource) -> CGImage? {
         guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let orientation = props[kCGImagePropertyOrientation] as? UInt32, orientation != 1,
               let width = props[kCGImagePropertyPixelWidth] as? Int,
@@ -81,27 +102,18 @@ extension Engine {
         return downscaled(source, maxSide: CGFloat(max(width, height)))
     }
 
-    /// 需要缩边时，先做一份缩略图数据源，后续流程不变
-    static func downscaled(_ source: CGImageSource, maxSide: CGFloat?) -> CGImageSource? {
+    /// 需要缩边时，直接返回已校正方向的像素
+    static func downscaled(_ source: CGImageSource, maxSide: CGFloat?) -> CGImage? {
         guard let maxSide, maxSide > 0 else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: Int(maxSide),
         ]
-        guard let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-            return nil
-        }
-        let data = NSMutableData()
-        guard let dest = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else {
-            return nil
-        }
-        CGImageDestinationAddImage(dest, thumb, nil)
-        guard CGImageDestinationFinalize(dest) else { return nil }
-        return CGImageSourceCreateWithData(data, nil)
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
-    static func writeImage(imageSource: CGImageSource,
+    static func writeImage(imageSource: CGImageSource, thumbnail: CGImage?,
                                    to url: URL,
                                    type: UTType,
                                    quality: Double,
@@ -112,11 +124,13 @@ extension Engine {
             kCGImageDestinationLossyCompressionQuality: quality,
         ]
         guard let destination = CGImageDestinationCreateWithURL(
-            url as CFURL, type.identifier as CFString, CGImageSourceGetCount(imageSource), nil
+            url as CFURL, type.identifier as CFString, thumbnail == nil ? CGImageSourceGetCount(imageSource) : 1, nil
         ) else {
             throw ConversionError.failed("不支持输出为 \(type.identifier)")
         }
-        if flattened, let clean = flattenedImage(imageSource) {
+        if let thumbnail {
+            CGImageDestinationAddImage(destination, thumbnail, options as CFDictionary)
+        } else if flattened, let clean = flattenedImage(imageSource) {
             CGImageDestinationAddImage(destination, clean, options as CFDictionary)
         } else if decodedPixels, let image = CGImageSourceCreateImageAtIndex(imageSource, 0, nil) {
             CGImageDestinationAddImage(destination, image, options as CFDictionary)

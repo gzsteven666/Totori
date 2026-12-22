@@ -77,17 +77,7 @@ extension Engine {
         guard let textutil = Shell.which("textutil") else {
             throw ConversionError.toolMissing("系统缺少 textutil")
         }
-        let convertName: String
-        switch ext {
-        case "docx": convertName = "docx"
-        case "rtf":  convertName = "rtf"
-        case "html": convertName = "html"
-        case "odt":  convertName = "odt"
-        case "txt":  convertName = "txt"
-        default:     convertName = ext
-        }
-
-        let result = try Shell.run(textutil, ["-convert", convertName, "-output", destination.path, source.path])
+        let result = try Shell.run(textutil, ["-convert", ext, "-output", destination.path, source.path])
         guard result.status == 0, FileManager.default.fileExists(atPath: destination.path) else {
             throw ConversionError.failed("文档转换失败：\(result.stderr.suffix(300))")
         }

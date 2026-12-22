@@ -8,8 +8,7 @@ import Foundation
 enum DocumentPrefetch {
     private struct Entry {
         let output: URL
-        let sourceSize: Int64
-        let sourceModified: Date?
+        let stamp: (Int64, Date, UInt64)
     }
 
     private static let lock = NSLock()
@@ -21,9 +20,13 @@ enum DocumentPrefetch {
         "\(source.standardizedFileURL.path)|\(ext.lowercased())|\(filter ?? "")"
     }
 
-    private static func stamp(_ url: URL) -> (Int64, Date?) {
-        let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-        return (Int64(values?.fileSize ?? -1), values?.contentModificationDate)
+    // 读取当前文件状态，避免 URL 自带的缓存使旧文档继续命中。
+    private static func stamp(_ url: URL) -> (Int64, Date, UInt64)? {
+        let path = url.resolvingSymlinksInPath().path
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+              let size = attrs[.size] as? NSNumber, let modified = attrs[.modificationDate] as? Date,
+              let inode = attrs[.systemFileNumber] as? NSNumber else { return nil }
+        return (size.int64Value, modified, inode.uint64Value)
     }
 
     /// 取走一条暂存结果；源文件在预转换之后被改动过则视为失效。
@@ -31,18 +34,10 @@ enum DocumentPrefetch {
         lock.lock()
         defer { lock.unlock() }
         guard let entry = entries.removeValue(forKey: key(source, ext, filter)) else { return nil }
-        let now = stamp(source)
-        guard now.0 == entry.sourceSize, now.1 == entry.sourceModified,
+        guard let now = stamp(source), now == entry.stamp,
               FileManager.default.fileExists(atPath: entry.output.path) else { return nil }
         hits += 1
         return entry.output
-    }
-
-    fileprivate static func store(source: URL, ext: String, filter: String?, output: URL) {
-        let size = stamp(source)
-        lock.lock()
-        entries[key(source, ext, filter)] = Entry(output: output, sourceSize: size.0, sourceModified: size.1)
-        lock.unlock()
     }
 
     fileprivate static func track(directory: URL) {
@@ -61,14 +56,10 @@ enum DocumentPrefetch {
         stale.forEach { try? FileManager.default.removeItem(at: $0) }
     }
 
-    /// 一次启动 LibreOffice 转换整批文档。任何失败都静默放弃，由逐个文件的流程兜底。
-    ///
-    /// 只处理确定能放进同一次调用的文件：同名（忽略大小写）的源文件会在同一输出目录里互相覆盖，
-    /// 需要“适配页宽”的电子表格要先改临时副本，SVG 用的是另一套过滤器，这些都留给单文件流程。
-    static func prefetch(sources: [URL], ext: String, layout: SpreadsheetPDFLayout,
-                         cancellation: ConversionCancellation?) throws {
-        guard sources.count >= 2, let soffice = Engine.resolveSoffice() else { return }
-        let outputExt = ext.lowercased()
+    static func plan(sources: [URL], ext: String, layout: SpreadsheetPDFLayout) -> (String, [URL]) {
+        // 文档逐页出图先批量生成中间 PDF，再沿用单文件渲染。原生 PDF 和 SVG 不送给 LibreOffice。
+        let pages = FormatCatalog.pageImageExts.contains(ext.lowercased())
+        let outputExt = pages ? "pdf" : ext.lowercased()
         var seen: [String: Int] = [:]
         for url in sources { seen[url.deletingPathExtension().lastPathComponent.lowercased(), default: 0] += 1 }
         let eligible = sources.filter { url in
@@ -76,14 +67,22 @@ enum DocumentPrefetch {
             let fitsWidth = layout == .fitWidth && outputExt == "pdf" && SpreadsheetPDFLayout.supports(url)
             // 靠文件头识别、没有正确扩展名的文件交给单文件流程（那里会补上扩展名）
             let knownExtension = lower == FormatCatalog.effectiveExtension(of: url)
-            // PDF 转文字/图片走系统 PDF 渲染，不经 LibreOffice
-            // 逐页图片要先转 PDF 再渲染，单张图片的 LibreOffice 导出只有第一页，也不走批量
-            let pdfRenderer = Engine.usesPDFRenderer(source: url, ext: outputExt)
-                || FormatCatalog.pageImageExts.contains(outputExt)
+            let pdfRenderer = lower == "pdf" && (pages || outputExt == "txt")
             return FormatCatalog.kind(of: url) == .document && lower != "svg" && !fitsWidth && knownExtension
                 && !pdfRenderer
                 && seen[url.deletingPathExtension().lastPathComponent.lowercased()] == 1
         }
+        return (outputExt, eligible)
+    }
+
+    /// 一次启动 LibreOffice 转换整批文档。任何失败都静默放弃，由逐个文件的流程兜底。
+    ///
+    /// 只处理确定能放进同一次调用的文件：同名（忽略大小写）的源文件会在同一输出目录里互相覆盖，
+    /// 需要“适配页宽”的电子表格要先改临时副本，SVG 用的是另一套过滤器，这些都留给单文件流程。
+    static func prefetch(sources: [URL], ext: String, layout: SpreadsheetPDFLayout,
+                         cancellation: ConversionCancellation?) throws {
+        guard sources.count >= 2, let soffice = Engine.resolveSoffice() else { return }
+        let (outputExt, eligible) = plan(sources: sources, ext: ext, layout: layout)
         guard eligible.count >= 2 else { return }
 
         let directory = URL(fileURLWithPath: NSTemporaryDirectory())
@@ -92,6 +91,8 @@ enum DocumentPrefetch {
         track(directory: directory)
 
         let filter = Engine.libreOfficeFilter(for: outputExt)
+        // 以启动前的源文件为准。转换期间发生的替换也必须让缓存失效。
+        let inputs = eligible.map { ($0, stamp($0)) }
         try ConversionCancellation.withCurrent(cancellation) {
             _ = try Engine.withSharedProfile(fallback: directory.appendingPathComponent("profile", isDirectory: true)) { profile in
                 let outdir = directory.appendingPathComponent("out", isDirectory: true)
@@ -110,11 +111,13 @@ enum DocumentPrefetch {
                 }
                 try ConversionCancellation.current?.check()
                 var produced = 0
-                for url in eligible {
+                for (url, original) in inputs {
                     let output = outdir.appendingPathComponent(
                         url.deletingPathExtension().lastPathComponent + "." + outputExt)
-                    if Engine.fileSize(output) > 0 {
-                        store(source: url, ext: outputExt, filter: filter, output: output)
+                    if let original, Engine.fileSize(output) > 0 {
+                        lock.lock()
+                        entries[key(url, outputExt, filter)] = Entry(output: output, stamp: original)
+                        lock.unlock()
                         produced += 1
                     }
                 }

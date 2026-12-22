@@ -117,16 +117,7 @@ final class RedactModel: ObservableObject {
         }
 
         let destination = OutputNaming.path(for: url, suffix: "-涂黑")
-        let ext = url.pathExtension.lowercased()
-        let type = UTType(filenameExtension: ext) ?? .png
-        guard let dest = CGImageDestinationCreateWithURL(destination as CFURL,
-                                                        type.identifier as CFString, 1, nil) else {
-            throw ConversionError.failed("无法写出图片")
-        }
-        CGImageDestinationAddImage(dest, output, nil)
-        guard CGImageDestinationFinalize(dest) else {
-            throw ConversionError.failed("写出失败")
-        }
+        try Engine.writeBitmap(output, to: destination)
         return destination
     }
 }

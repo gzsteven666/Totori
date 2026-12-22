@@ -154,17 +154,8 @@ final class CropModel: ObservableObject {
             throw ConversionError.failed("裁剪失败")
         }
 
-        let ext = url.pathExtension.lowercased()
         let destination = OutputNaming.path(for: url, suffix: "-裁剪")
-        guard let type = UTType(filenameExtension: ext) ?? UTType.png as UTType?,
-              let dest = CGImageDestinationCreateWithURL(destination as CFURL,
-                                                        type.identifier as CFString, 1, nil) else {
-            throw ConversionError.failed("无法写出图片")
-        }
-        CGImageDestinationAddImage(dest, cropped, nil)
-        guard CGImageDestinationFinalize(dest) else {
-            throw ConversionError.failed("写出失败")
-        }
+        try Engine.writeBitmap(cropped, to: destination)
         return destination
     }
 }

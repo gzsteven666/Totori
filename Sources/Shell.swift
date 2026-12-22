@@ -276,11 +276,14 @@ enum Shell {
             _ = control.finish()
             outHandle?.closeFile()
         }
+        // 用退出通知唤醒等待线程，避免短任务在 waitUntilExit 的运行循环中多等一轮。
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         try control.start()
         // 单文件上限保留；退出后取消超时工作，避免旧计时器误报。
         control.scheduleTimeout(timeout)
         control.scheduleIdleTimeout(idleTimeout)
-        process.waitUntilExit()
+        exited.wait()
         let timedOut = control.finish()
         try cancellation?.check()
         // 子进程若留下继续持有管道的孙进程，EOF 可能迟迟不来；最多再等 2 秒，不无限挂起。

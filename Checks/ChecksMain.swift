@@ -81,6 +81,27 @@ func runChecksIfRequested() {
         exit(ok ? 0 : 1)
     }
 
+    // 从主窗口的预取入口开始计时，包含生成中间 PDF、渲染、写出和发布。
+    if let i = CommandLine.arguments.firstIndex(of: "--bench-pages"), CommandLine.arguments.count > i + 3 {
+        let directory = URL(fileURLWithPath: CommandLine.arguments[i + 1])
+        let urls = CommandLine.arguments.dropFirst(i + 2).map { URL(fileURLWithPath: $0) }
+        let format = FormatCatalog.documents.first { $0.ext == "png" }!
+        let start = DispatchTime.now().uptimeNanoseconds
+        do {
+            defer { ConversionService.clearPrefetchedDocuments() }
+            ConversionService.prefetchDocuments(sources: urls, format: format, options: .none)
+            for url in urls {
+                _ = try ConversionService.convert(source: url, format: format, to: directory) { _ in }
+            }
+            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
+            print("hits=\(DocumentPrefetch.hits)（\(String(format: "%.6f", elapsed)) 秒）")
+        } catch {
+            print(error.localizedDescription)
+            exit(1)
+        }
+        exit(0)
+    }
+
     // `--convert <文件> <输出扩展名> <输出目录>`：开发时用真实文件试一次转换，走和主窗口相同的路径
     if let index = CommandLine.arguments.firstIndex(of: "--convert"), CommandLine.arguments.count > index + 3 {
         let source = URL(fileURLWithPath: CommandLine.arguments[index + 1])
@@ -91,10 +112,16 @@ func runChecksIfRequested() {
             print("不支持：\(source.lastPathComponent)（\(kind.title)）→ \(ext)；可选 \(FormatCatalog.outputs(for: source).map(\.ext))")
             exit(1)
         }
-        let start = Date()
+        var options = CompressionOptions.none
+        if let i = CommandLine.arguments.firstIndex(of: "--max-side"), i + 1 < CommandLine.arguments.count,
+           let size = Int(CommandLine.arguments[i + 1]), (1...32768).contains(size) { options.maxSide = CGFloat(size) }
+        let start = DispatchTime.now().uptimeNanoseconds
         do {
-            let output = try Engine.convert(source: source, format: format, to: directory) { _ in }
-            print("完成：\(output.path)（\(String(format: "%.1f", Date().timeIntervalSince(start))) 秒）")
+            let output = try Engine.convert(source: source, format: format, to: directory,
+                                            stripMetadata: CommandLine.arguments.contains("--strip"),
+                                            options: options) { _ in }
+            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
+            print("完成：\(output.path)（\(String(format: "%.6f", elapsed)) 秒）")
             exit(0)
         } catch {
             print("失败：\((error as? LocalizedError)?.errorDescription ?? "\(error)")")
