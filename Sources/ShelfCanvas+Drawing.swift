@@ -206,7 +206,7 @@ extension ShelfCanvas {
 
         NSGraphicsContext.saveGraphicsState()
         path.addClip()
-        if let thumbnail = thumbnails[url.path] {
+        if let thumbnail = thumbnails[url.path]?.image {
             let size = NSSize(width: thumbnail.width, height: thumbnail.height)
             var target = rect
             let scale = max(rect.width / size.width, rect.height / size.height)

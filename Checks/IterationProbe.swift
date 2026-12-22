@@ -19,11 +19,7 @@ enum IterationProbe {
 
     @MainActor
     private static func execute() async -> Int32 {
-        var passed = 0, failed = 0
-        func expect(_ condition: Bool, _ label: String) {
-            if condition { passed += 1 } else { failed += 1 }
-            print("\(condition ? "PASS" : "FAIL") \(label)")
-        }
+        let expect = ProbeReport()
         let root = ProbeFixtures.work
         let originals = ProbeFixtures.inputs
         let folder = root.appendingPathComponent("probe-\(getpid())", isDirectory: true)
@@ -205,11 +201,9 @@ enum IterationProbe {
             expect(try digest(png) == originalHash, "合成源图未被修改")
             expect([good, broken, mutable, pdfURL].allSatisfy { FileManager.default.fileExists(atPath: $0.path) }, "浮窗撤销不会操作磁盘原文件")
         } catch {
-            failed += 1
-            print("FAIL exception: \(error)")
+            expect(false, "exception: \(error)")
         }
-        print("RESULT \(passed) passed, \(failed) failed")
-        return failed == 0 ? 0 : 1
+        return expect.finish()
     }
 
     @MainActor

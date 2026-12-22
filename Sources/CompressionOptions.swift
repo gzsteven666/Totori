@@ -10,135 +10,67 @@ enum CompressionPreset: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var title: String {
+    private var label: (title: String, detail: String, symbol: String) {
         switch self {
-        case .smaller:  return "最小体积"
-        case .balanced: return "均衡"
-        case .quality:  return "最好画质"
+        case .smaller: return ("最小体积", "更偏向减小体积，结果以实际编码为准", "arrow.down.right.and.arrow.up.left")
+        case .balanced: return ("均衡", "兼顾画质与体积", "equal.circle")
+        case .quality: return ("最好画质", "优先保留画质，可能没有体积收益", "sparkles")
         }
     }
 
-    var detail: String {
-        switch self {
-        case .smaller:  return "更偏向减小体积，结果以实际编码为准"
-        case .balanced: return "兼顾画质与体积"
-        case .quality:  return "优先保留画质，可能没有体积收益"
-        }
-    }
+    var title: String { label.title }
+    var detail: String { label.detail }
+    var symbol: String { label.symbol }
 
-    var symbol: String {
+    fileprivate var encoding: (jpeg: Double, maxSide: CGFloat?, crf: Int, bitrate: String) {
         switch self {
-        case .smaller:  return "arrow.down.right.and.arrow.up.left"
-        case .balanced: return "equal.circle"
-        case .quality:  return "sparkles"
+        case .smaller: return (0.50, 1600, 30, "2M")
+        case .balanced: return (0.76, 2560, 25, "4M")
+        case .quality: return (0.90, nil, 19, "8M")
         }
     }
 }
 
 struct CompressionOptions {
-    var jpegQuality: Double = 0.92
-    var maxSide: CGFloat? = nil
-    var videoCRF: Int = 22
-    var preset: CompressionPreset? = nil
+    let preset: CompressionPreset?
+    var maxSide: CGFloat?
     var spreadsheetPDFLayout: SpreadsheetPDFLayout = .original
+    var jpegQuality: Double { preset?.encoding.jpeg ?? 0.92 }
+    var videoCRF: Int { preset?.encoding.crf ?? 22 }
+    var videoBitrate: String? { preset?.encoding.bitrate }
 
-    /// 视频码率：只有选了档位才覆盖，未选时保持原有的 6M/8M
-    func videoBitrate(fallback: String) -> String {
-        guard let preset else { return fallback }
-        switch preset {
-        case .smaller:  return "2M"
-        case .balanced: return "4M"
-        case .quality:  return "8M"
-        }
-    }
+    static let none = CompressionOptions(preset: nil)
 
-    static let none = CompressionOptions()
-
-    /// 普通转换用的默认质量（只影响编码质量，不缩放尺寸）
+    /// 普通转换只选质量，只有压缩工具自动限制图片长边。
     static func fromDefaults() -> CompressionOptions {
         let raw = UserDefaults.standard.string(forKey: "totori.convertQuality") ?? ""
-        guard let preset = CompressionPreset(rawValue: raw) else { return .none }
-        var options = make(preset)
-        options.maxSide = nil
-        return options
+        return CompressionOptions(preset: CompressionPreset(rawValue: raw))
     }
 
     static func make(_ preset: CompressionPreset) -> CompressionOptions {
-        switch preset {
-        case .smaller:
-            return CompressionOptions(jpegQuality: 0.50, maxSide: 1600, videoCRF: 30, preset: .smaller)
-        case .balanced:
-            return CompressionOptions(jpegQuality: 0.76, maxSide: 2560, videoCRF: 25, preset: .balanced)
-        case .quality:
-            return CompressionOptions(jpegQuality: 0.90, maxSide: nil, videoCRF: 19, preset: .quality)
-        }
+        CompressionOptions(preset: preset, maxSide: preset.encoding.maxSide)
     }
 }
 
 // MARK: - 选项面板
 
 @MainActor
-final class CompressionPanel {
-    static let shared = CompressionPanel()
+enum CompressionPanel {
+    private static let panel = PanelKit()
 
-    private var panel: NSPanel?
-
-    func present(urls: [URL]) {
+    static func present(urls: [URL]) {
         guard let first = urls.first else { return }
         let format = FormatCatalog.all.first { $0.ext == first.pathExtension.lowercased() }
-        guard let format else {
-            let alert = NSAlert()
-            alert.messageText = "这种格式不支持压缩"
-            alert.runModal()
-            return
-        }
-
-        let controller = CompressionPanelController(urls: urls, format: format)
-        let content = CompressionPanelView(
-            controller: controller,
-            onStart: { [weak self] preset in
-                self?.panel?.orderOut(nil)
-                ConversionRunner.run(urls: urls,
-                                     format: format,
-                                     options: CompressionOptions.make(preset),
-                                     isCompression: true)
-            },
-            onCancel: { [weak self] in self?.panel?.orderOut(nil) }
-        )
-
-        let size = NSSize(width: 420, height: 400)
-        panel?.orderOut(nil)
-        let panel = PanelKit.make(title: "压缩 \(urls.count) 个文件", size: size, content: content)
-        self.panel = panel
-        PanelKit.present(panel)
+        guard let format else { return Feedback.alert("这种格式不支持压缩") }
+        let content = CompressionPanelView(format: format, onStart: { preset in
+            panel.hide()
+            ConversionRunner.run(urls: urls, format: format, options: .make(preset), isCompression: true)
+        }, onCancel: panel.hide)
+        panel.show("压缩 \(urls.count) 个文件", width: 420, height: 400, content: content)
     }
 }
 
-@MainActor
-final class CompressionPanelController: ObservableObject {
-    let urls: [URL]
-    let format: OutputFormat
-    @Published var preset: CompressionPreset
-    @Published var guidance: String = ""
-
-    init(urls: [URL], format: OutputFormat) {
-        self.urls = urls
-        self.format = format
-        let saved = UserDefaults.standard.string(forKey: "totori.compressPreset") ?? ""
-        self.preset = CompressionPreset(rawValue: saved) ?? .balanced
-        updateGuidance()
-    }
-
-    func select(_ preset: CompressionPreset) {
-        self.preset = preset
-        UserDefaults.standard.set(preset.rawValue, forKey: "totori.compressPreset")
-        updateGuidance()
-    }
-
-    private func updateGuidance() {
-        guidance = Self.guidance(for: format, preset: preset)
-    }
-
+extension CompressionPreset {
     /// 只描述「当前实现里哪些参数真的生效」，不给没有测量依据的体积预估。
     /// 分支依据 Engine.convertImage / convertMedia 的实际实现：
     ///  - JPEG/HEIC/WebP/PNG/TIFF 会走 downscaled(maxSide:)，smaller=1600 / balanced=2560 / quality=不限；PNG/TIFF 另不使用质量参数
@@ -146,9 +78,9 @@ final class CompressionPanelController: ObservableObject {
     ///  - WebP 走 cwebp（质量参数；尺寸上限随档位）
     ///  - BMP/GIF 无质量参数
     ///  - MP4/MOV 用档位码率，MKV 用 CRF，其余容器固定参数
-    static func guidance(for format: OutputFormat, preset: CompressionPreset) -> String {
+    func guidance(for format: OutputFormat) -> String {
         let ext = format.ext.lowercased()
-        let options = CompressionOptions.make(preset)
+        let options = CompressionOptions.make(self)
         let quality = Int(options.jpegQuality * 100)
         let side = options.maxSide.map { "长边最多 \(Int($0)) px" } ?? "保持原尺寸"
 
@@ -173,7 +105,7 @@ final class CompressionPanelController: ObservableObject {
         case .media:
             switch ext {
             case "mp4", "mov":
-                return "按所选画质重新编码：视频码率 \(options.videoBitrate(fallback: "6M"))，音频重新编码。\n实际体积取决于时长与画面，完成后显示节省量。"
+                return "按所选画质重新编码：视频码率 \(encoding.bitrate)，音频重新编码。\n实际体积取决于时长与画面，完成后显示节省量。"
             case "mkv":
                 return "按所选画质重新编码：视频使用画质参数（CRF），音频重新编码。\n实际体积取决于时长与画面，完成后显示节省量。"
             default:
@@ -190,18 +122,17 @@ final class CompressionPanelController: ObservableObject {
 }
 
 struct CompressionPanelView: View {
-    @ObservedObject var controller: CompressionPanelController
+    let format: OutputFormat
+    @State private var selected = CompressionPreset(rawValue: UserDefaults.standard.string(forKey: "totori.compressPreset") ?? "") ?? .balanced
     var onStart: (CompressionPreset) -> Void
     var onCancel: () -> Void
-
-    @AppStorage("totori.theme") private var themeRaw: String = FanTheme.forest.rawValue
-    private var theme: FanTheme { FanTheme(rawValue: themeRaw) ?? .forest }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             ForEach(CompressionPreset.allCases) { preset in
                 Button {
-                    controller.select(preset)
+                    selected = preset
+                    UserDefaults.standard.set(preset.rawValue, forKey: "totori.compressPreset")
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: preset.symbol)
@@ -217,7 +148,7 @@ struct CompressionPanelView: View {
                                 .foregroundStyle(Palette.textSecondary)
                         }
                         Spacer()
-                        if controller.preset == preset {
+                        if selected == preset {
                             Image(systemName: "checkmark.circle.fill")
                                 .foregroundStyle(Palette.brand)
                         }
@@ -227,12 +158,12 @@ struct CompressionPanelView: View {
                     .frame(maxWidth: .infinity)
                     .background(
                         RoundedRectangle(cornerRadius: Palette.Radius.card, style: .continuous)
-                            .fill(controller.preset == preset
+                            .fill(selected == preset
                                   ? Palette.brand.opacity(0.20)
                                   : Palette.surfaceSecondary)
                             .overlay(
                                 RoundedRectangle(cornerRadius: Palette.Radius.card, style: .continuous)
-                                    .strokeBorder(controller.preset == preset
+                                    .strokeBorder(selected == preset
                                                   ? Palette.brand.opacity(0.75)
                                                   : Color.clear, lineWidth: 1)
                             )
@@ -241,7 +172,7 @@ struct CompressionPanelView: View {
                 .buttonStyle(.plain)
             }
 
-            Text(controller.guidance)
+            Text(selected.guidance(for: format))
                 .font(.system(size: Palette.TypeSize.micro))
                 .foregroundStyle(Palette.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -252,7 +183,7 @@ struct CompressionPanelView: View {
                 Button("取消") { onCancel() }
                     .keyboardShortcut(.escape, modifiers: [])
                 Spacer()
-                Button("开始压缩") { onStart(controller.preset) }
+                Button("开始压缩") { onStart(selected) }
                     .keyboardShortcut(.return, modifiers: [])
                     .buttonStyle(.borderedProminent)
             }

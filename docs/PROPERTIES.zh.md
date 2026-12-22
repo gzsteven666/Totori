@@ -1,5 +1,118 @@
 # 文件转换性能与回归验证
 
+## 第五轮 · 合并转换、缓存和验证逻辑
+
+### 精简范围
+
+| 统计口径 | 初始版本 4e74300 | 第四轮 | 第五轮 | 本轮净变化 |
+| --- | ---: | ---: | ---: | ---: |
+| Sources/*.swift，含应用内自检 | 14,410 | 14,025 | 13,821 | −204 |
+| Checks/*.swift | 3,451 | 4,145 | 4,057 | −88 |
+| 两者合计 | 17,861 | 18,170 | 17,878 | −292 |
+
+按物理行统计，应用代码本轮新增 249 行、删除 453 行，累计减少 589 行（4.09%）。离 7,205 行的目标还差 6,616 行。计入独立检查后，Swift 代码比初始版本多 17 行。没有把测试移到别处计作删减。保留了各类编辑器的交互、格式兼容分支和失败回退。
+
+- 文档单文件和批量共用 LibreOffice 调用。每批只管理自己的临时目录。预转换 PDF 直接送入逐页渲染。自检在外层准备完毕后运行第二批，验证内层结束后外层仍能命中；再替换其中一个源文件，检查只命中未改的文件。
+- 文件信息、缩略图和预转换共用文件标识。浮窗把图片和标识成对存放。路径、大小、修改时间相同但 inode 不同的替换会失效。原地更改且所有已观察属性相同仍可能漏检。
+- 转换、修剪和文件信息共用 ffprobe 解析器，保留调用方各自的超时和后备逻辑。合并音频参数，保留修剪 OGG 使用 Vorbis 和常规转换使用 Opus 的差异。裁剪窗口由 PanelKit 管理，复用普通 NSWindow。
+- 图片批量转换和 PDF 页面共用按输入顺序收集结果的执行器。图片每组最多 8 张、每张最多 1200 万像素、合计最多 4800 万像素，超过单张限制时串行。像素预算不等于进程内存上限。PDF 保留单独组宽。合并开发探针注册、结果统计和应用自检报告。
+
+### 实际文件转换
+
+本机 Apple M4、macOS 27.4、ffmpeg 9.0.1。第四轮和本轮测速构建均为 SwiftPM Release。按轮交替先跑旧版和新版，取中位数之比。图片经批量模型写出文件，视频经 --convert 写出并检查轨道，排除启动、生成输入和事后内容比对。原始值见随附 Totori-v5-benchmarks.jsonl，数组顺序为旧版、新版。
+
+| 合成输入与目标 | 配对轮数 | 第四轮 | 第五轮 | 倍率 |
+| --- | ---: | ---: | ---: | ---: |
+| 600 张 640×420 PNG → JPEG | 3 | 632.53 ms | 472.01 ms | 1.34× |
+| 120 张 1920×1080 JPEG → PNG | 3 | 1890.05 ms | 1306.26 ms | 1.45× |
+| 10 分钟 720p VP9 → H.264，5.1 FLAC 和单声道 AAC | 2 | 26.65 s | 20.43 s | 1.30× |
+| 10 分钟 1080p H.264 → H.264，双 AAC | 2 | 53.42 s | 47.71 s | 1.12× |
+
+两段视频均为 MKV 输入和 MKV 输出，24 fps、14,400 个视频包，各有两条音轨和两条 SRT 字幕。视频载荷与输入不同，与第四轮编码结果 SHA-256 一致。新版两条音轨的压缩数据与输入逐轨一致，字幕转为 SRT 后文本和时间一致。图片检查文件名、数量和逐字节内容。以上结果只适用于这些样本和环境，不能推断有损重编码对源画面无损。测试片循环使用短场景，轮数有限，未覆盖 HDR、可变帧率、损坏源文件或长时间热降频。
+
+默认 MKV 在所有音轨都可复制时保留兼容音频，VP9 用例省去音频重编码。时长至少 60 秒、逐行、8 位 yuv420p 且高度至少 1080 的 H.264 转 MKV 时尝试自动硬件解码，失败后回退软件解码。保持 libx264、veryfast 和原 CRF。显式质量档仍按原规则编码。AVI 和 WMV 沿用产品标明的首音轨、无字幕限制。需要保留多轨时使用 MKV。
+
+额外用 6 秒 VP9 片段测试同一个 MKV 内同时包含 AAC、AC-3、E-AC-3、MP3、FLAC、Opus、ALAC 七条音轨和两条 SRT 字幕。转 H.264 后逐轨数据和字幕时间检查通过。该检查已加入 bench-reencode.py 的默认造样流程，不计入测速。
+
+### 验证和复现
+
+测速完成后还合并了探针、文件信息解析、缩略图和编辑器逻辑。最终版本单独复核产物，表格采用配对测速构建的数据。最终 Release 复核时同时运行了打包应用自测，VP9 和 H.264 单次分别用时 30.66 和 55.09 秒，缺少同负载下的旧版视频对照，未纳入倍率。两段片的音视频载荷都与测速构建一致，分辨率、声道布局、采样率、语言、字幕和视频包数检查通过。图片再比较一轮，逐字节一致，倍率为 1.31× 和 1.38×。
+
+Debug 和 Release 属性测试通过。15 组功能探针通过，包括浮窗、对比、取消与交互等。独立打包应用签名检查通过，应用自检 56 项通过、0 项失败，文档 PDF 探针 13 项通过。未手工遍历所有窗口和第三方工具版本。
+
+Z3 对 26 条模型性质未找到反例（否定式 unsat），另有 10 项预期反例（sat）。本轮新增像素乘法安全、音频复制条件、文件替换和批次隔离等模型。证明依赖元数据可观察、批次根目录互不重叠等假设，未验证 Swift 全程序。属性测试覆盖并行结果顺序、可空结果、替换文件、封面选流、旋转和时长解析等。历史缺陷清单仍有未覆盖项。
+
+在交付目录的仓库内运行。第四轮基线从本地提交和上一轮增量补丁恢复。两个基准脚本会生成样本，也会运行前几轮的额外用例。需要带 libmp3lame、libopus、libx264、libx265 和 libvpx-vp9 的 ffmpeg。
+
+```sh
+set -eu
+base=$(mktemp -d)
+git archive 29b6684 | tar -x -C "$base"
+patch="$PWD/../Totori-reencode.patch"
+(cd "$base" && git apply "$patch" && swift build -c release)
+swift build -c release
+.build/release/Totori --properties
+uv run --no-project --with z3-solver==4.13.4.0 scripts/prove-invariants.py
+python3 scripts/bench-long.py "$base/.build/release/Totori" .build/release/Totori
+python3 scripts/bench-reencode.py "$base/.build/release/Totori" .build/release/Totori
+```
+
+回退第五轮前先执行 `git apply --reverse --check ../Totori-v5.patch`，确认没有后续改动冲突后再去掉 `--check`。以下为历史记录。
+
+## 第四轮 · 精简代码和长片重新编码
+
+### 精简范围
+
+基线为 `29b6684`。按 `Sources/*.swift` 物理行计（含应用内自检），本轮增加 307 行、删除 617 行，14,335 → 14,025，净减 310 行。相对 `4e74300` 的 14,410 行累计减少 385 行，约 2.67%。Checks 新增 119 行、删除 32 行，基准与证明脚本另计，未通过搬走自检、压行或删除兼容分支来计数。
+
+| 修改 | 保留的行为和检查 |
+| --- | --- |
+| 统一普通工具面板的创建、主题与显示。合并裁剪、涂黑和修剪成功后的反馈 | 每个入口独立持有窗口。最近任务、常用格式分别重复打开，检查标识、可见数与内容。裁剪继续使用原有 NSWindow |
+| 合并主菜单与花瓣的工具条件、文字与图标，统一点击处理和出现动画 | 菜单合并 PDF 至少选两个文件，花瓣允许先选一个，执行时仍检查文件数。工具属性检查遍历类别、后缀、入口和文件数 |
+| 合并压缩选项的质量、码率和缩图上限，移除重复维护的说明状态 | 偏好键不变。普通转换不缩图，压缩工具沿用三档原值。属性检查独立核对原始常量 |
+| 合并拖动文件列表的验证和读取，删除只写不读的鼠标状态 | 旧实现校验后再次读取可能拿到另一批文件。新逻辑在粘贴板计数不变时复用本次快照，读取期间计数变化则等待下一次轮询 |
+| 清理未使用的测试访问器和导入，复用面板尺寸公式 | 保留原有探针入口、取消、超时、压缩保留原件、同名避让和文档回退。未修改存储结构、安装程序或外部工具版本 |
+
+保留图像编辑、货架、主题绘制、各格式兼容分支和应用内自检。这些实现仍有独立调用方或验证职责。未验证所有外部工具组合、交互时序和系统版本。
+
+### 必须重新编码的长片
+
+测试在 Apple M4、macOS 27.4、ffmpeg 9.0.1 上运行。两支合成片均为 10 分钟、24 fps，包含两条 AAC 和两条 SRT。输入和输出同为 MKV，视频从 HEVC 或 VP9 变为 H.264，禁用直接换封装。两轮先旧后新、先新后旧。每次从转换开始计到输出发布，包含外部进程和轨道探测，排除造样、应用启动和事后校验。倍率取两次耗时中位数之比，样本少且机器负载有波动。
+
+| 长片及编码 | 旧版两次（秒） | 新版两次（秒） | 旧版中位耗时 | 新版中位耗时 | 倍数 |
+| --- | --- | --- | ---: | ---: | ---: |
+| 1080p HEVC → H.264 | 45.320、62.699 | 39.733、46.702 | 54.009 秒 | 43.217 秒 | 1.250 |
+| 720p VP9 → H.264 | 28.163、28.845 | 26.535、26.587 | 28.504 秒 | 26.561 秒 | 1.073 |
+
+每次检查新旧视频包数量均为 14,400，视频编码为 H.264，新旧视频压缩数据 SHA-256 相等。新输出还与源文件比对音轨压缩数据、轨道排列、语言、分辨率和两条字幕导出的全文及时间轴。H.264 有损重编码，和旧版输出相同不代表与原片无损，也未验证所有附件、色彩标记和字幕样式。
+
+- MKV 输出需要重编码时，对时长至少 60 秒、逐行扫描、8 位 yuv420p 的 HEVC 尝试 ffmpeg 自动硬件解码。保留 libx264、veryfast 和原 CRF。高位深、隔行和未知格式不启用该优化。
+- 默认档跨格式或同格式转换，源为 MP4、MOV、M4V、MKV，目标为 MP4、MOV、HEVC 或 MKV，且所有音轨均为 AAC 时，视频重编码可独立复制原音轨。明确选档时保留原音频策略。VP9 样本只走这项优化。
+- 本轮计时后加了失败时的一次软件解码回退，并整理了质量参数和 UI。正常编码命令不变。超时和取消不重试，重试保留完整映射。重试测试模拟命令返回值，未强制真实硬件故障。
+- Z3 共 21 项断言的否定不可满足，8 个过强假设有反例。新增覆盖重试上限、选档约束、花瓣轴向间距和拖动快照。硬件解码与 ProRes 硬编只可能命中其一，若以后同时启用两者，需要重新检查回退策略。几何证明假定实数运算，快照模型假定计数随替换递增且不回绕。模型不等于 Swift 实现的完整证明。
+
+### 最终构建复核
+
+- 独立目录运行 `./build.sh`，签名验证、应用自检 56/56、文档检查 13/13 均通过。SwiftPM Debug 与 Release 的 `--properties` 通过。Debug 原有的 `ComparisonUIProbe.swift:248` 不可达分支警告仍在，对比状态探针通过。
+- Debug 通过以下 `--probe-` 检查：menu-mode、favorites、favorite-preview、fan-safety、interactions、task-options、recent-tasks、workflow、output-summary、conversion-impact、comparison-batch、comparison-ui、shelf-enhancements、theme。
+- 重新生成两份输入，视频、音轨校验值和字幕与计时样本相符。最终 Release 在编译、造样和应用自检等并行负载下另跑一次，HEVC 为 65.881 秒、VP9 为 30.834 秒。两次均复现表中视频、音频校验值与字幕内容。此轮没有在同样负载下跑旧版，不并入上表。
+- 本轮增量及四轮合并补丁已在两份干净源码上验证，应用后逐文件比对通过。未修改已安装应用或推送远端。
+
+### 复现与回退
+
+先在修改后的仓库根目录执行下列命令。需要 Swift、ffprobe 和带 libx264、libx265、libvpx-vp9 的 ffmpeg。JSON 的 seconds 数组依次是旧版、新版。完整复测会创建并清理临时样本。
+
+```sh
+set -eu
+base=$(mktemp -d)
+git archive 29b6684 | tar -x -C "$base"
+(cd "$base" && swift build -c release)
+swift build -c release
+python3 scripts/bench-reencode.py "$base/.build/release/Totori" .build/release/Totori
+```
+
+仅在没有后续冲突时用第四轮增量补丁回退。先用 `git apply --reverse --check ../Totori-reencode.patch` 检查，再用 `git apply --reverse ../Totori-reencode.patch`。以下各轮是历史记录，当前行为以第五轮为准。
+
 ## 第三轮 · 长视频和批量图片
 
 在 Apple M4、macOS 27.4、ffmpeg 9.0.1 上对比上轮 `713078d` 和本轮 SwiftPM Release 构建。每列取 3 次实际写出文件的中位数，倍数按未舍入值计算。
@@ -25,7 +138,8 @@
 set -eu
 base=$(mktemp -d)
 git archive 713078d | tar -x -C "$base"
-cp Checks/BatchBench.swift Checks/ChecksMain.swift "$base/Checks/"
+cp Checks/BatchBench.swift "$base/Checks/"
+git show 29b6684:Checks/ChecksMain.swift > "$base/Checks/ChecksMain.swift"
 (cd "$base" && swift build -c release)
 swift build -c release
 python3 scripts/bench-long.py "$base/.build/release/Totori" .build/release/Totori
@@ -70,7 +184,8 @@ python3 scripts/bench-long.py "$base/.build/release/Totori" .build/release/Totor
 set -eu
 base=$(mktemp -d)
 git archive 14af837 | tar -x -C "$base"
-cp Checks/BatchBench.swift Checks/ChecksMain.swift "$base/Checks/"
+cp Checks/BatchBench.swift "$base/Checks/"
+git show 29b6684:Checks/ChecksMain.swift > "$base/Checks/ChecksMain.swift"
 (cd "$base" && swift build -c release && cp Resources/fonts.conf .build/release/)
 swift build -c release
 cp Resources/fonts.conf .build/release/
@@ -108,7 +223,7 @@ scripts/bench-formats.sh
 base=$(mktemp -d)
 git archive 4e74300 | tar -x -C "$base"
 cp Checks/BatchBench.swift Checks/FormatBench.swift "$base/Checks/"
-sed '/if CommandLine.arguments.contains("--properties") {/,/^    }$/d' Checks/ChecksMain.swift > "$base/Checks/ChecksMain.swift"
+git show 29b6684:Checks/ChecksMain.swift | sed '/if CommandLine.arguments.contains("--properties") {/,/^    }$/d' > "$base/Checks/ChecksMain.swift"
 (cd "$base" && swift run -c release Totori --bench-available)
 swift run -c release Totori --bench-available
 ```
@@ -121,7 +236,7 @@ swift run -c release Totori --bench-available
 
 | 提交 | 生成或穷举的情形 | 仍依赖其他验证 |
 |---|---|---|
-| 4e74300 | 长错误尾部、缺失音视频流、ProRes 重试与字幕保留 36 种状态组合 | 真实硬件失败由模拟返回值代替 |
+| 4e74300 | 长错误尾部、缺失音视频流、ProRes、硬件解码回退与字幕保留 54 种状态组合 | 真实硬件失败由模拟返回值代替 |
 | c993f7d、8c8b8f5、fab6f79 | HUD 显隐和进度、旧计时器、新旧拖拽计数与文件数量 | 另跑拖拽模拟，未测 CPU |
 | b1e2e85 | 面板、窗口标识和标题组合 | 未在真实菜单关闭后重开窗口 |
 | 3daed2a、caf8938、caf360a、24ea09a | 文件头、TS 长度、编码能力、混合批次、重复和换序、ODS/ODP、GIF 失效 | 目录过滤不能保证任意文件可解码 |
@@ -141,7 +256,7 @@ swift run -c release Totori --bench-available
 - 裁剪按轴独立计算。最小长度在 [0,1] 内时，区间包含裁到边界后的两端且不越界。旧实现从 0.99 拖到 1，最小长度 0.02 导致右端为 1.01。
 - 码率在 0.5 至 50 Mbps 之间。源为 100 kbps、估算为 800 kbps 时会得到 500 kbps，推翻了无条件不超过源码率的说法。保留既有下限策略。
 - 字幕从已读数和已保留数均为零开始，归纳步保证保留数不超过已读数，每步最多加一。实际参数序号另由 Swift 测试核对。
-- ProRes 硬件编码失败且未超时时允许一次软件重试，两次使用相同字幕映射。实际分支的终止和编码器由穷举测试核对。
+- ProRes 硬件编码或自动硬件解码失败且未超时时允许一次软件重试，两次使用相同字幕映射。实际分支的终止和编码器由穷举测试核对。
 
 ## 本机复验
 

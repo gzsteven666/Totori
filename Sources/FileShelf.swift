@@ -262,8 +262,6 @@ final class FileShelf {
     var debugPinned: Bool { isPinned }
     func debugTogglePin() { togglePin() }
     func debugSimulateExit() { scheduleCollapseAfterExit() }
-    var debugPanelFrame: NSRect { panel?.frame ?? .zero }
-    func debugSnap(_ edge: SnapEdge) { collapse(to: edge); expand() }
 
     func add(_ urls: [URL]) {
         if panel == nil || !isVisible { show() }
@@ -271,7 +269,6 @@ final class FileShelf {
     }
 
     var debugFrame: NSRect { panel?.frame ?? .zero }
-    var debugCompact: Bool { isCompact }
 
     @discardableResult
     func toggleCompact() -> Bool {

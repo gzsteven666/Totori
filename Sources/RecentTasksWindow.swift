@@ -3,26 +3,16 @@ import SwiftUI
 
 /// 独立的轻量结果入口；窗口关闭后，记录仍由本次进程的有界 store 持有。
 @MainActor
-final class RecentTasksWindow {
-    static let shared = RecentTasksWindow()
-    private var panel: NSPanel?
-
-    /// 窗口重复打开复用同一批内存记录，不扫描用户目录或恢复上次运行的历史。
-    func present() {
-        panel?.orderOut(nil)
-        let panel = PanelKit.make(title: "Totori · 最近任务", size: NSSize(width: 760, height: 560),
-                                  content: RecentTasksView(store: .shared))
-        panel.identifier = NSUserInterfaceItemIdentifier("totori.recentTasks")
-        self.panel = panel
-        PanelKit.present(panel)
+enum RecentTasksWindow {
+    private static let panel = PanelKit()
+    static func present() {
+        panel.show("Totori · 最近任务", width: 760, height: 560, id: "totori.recentTasks", content: RecentTasksView(store: .shared))
     }
 }
 
 private struct RecentTasksView: View {
     @ObservedObject var store: RecentTasksStore
     @State private var selectedID: UUID?
-    @AppStorage("totori.theme") private var themeRaw = FanTheme.forest.rawValue
-    private var theme: FanTheme { FanTheme(rawValue: themeRaw) ?? .forest }
     private var selected: RecentTaskRecord? { store.records.first { $0.id == selectedID } ?? store.records.first }
 
     var body: some View {

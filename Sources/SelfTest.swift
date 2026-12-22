@@ -195,8 +195,11 @@ enum SelfTest {
         }
 
         var pass = 0
-        var fail = 0
         var failures: [String] = []
+        func record(_ label: String, _ ok: Bool, _ failure: @autoclosure () -> String, _ detail: String = "") {
+            if ok { pass += 1 } else { failures.append(failure()) }
+            print("\(pad(label)) \(ok ? "✓" : "✕")        \(detail)")
+        }
 
         print("用例                            结果    输出")
         print("-------------------------------------------------------------")
@@ -221,12 +224,10 @@ enum SelfTest {
                     pass += 1
                     print("\(pad(item.label)) ✓        \(output.lastPathComponent) (\(size) B, \(ms) ms)")
                 } else {
-                    fail += 1
                     failures.append("\(item.label)：输出不合预期（\(output.lastPathComponent), \(size) B）")
                     print("\(pad(item.label)) ✕        \(output.lastPathComponent) (\(size) B)")
                 }
             } catch {
-                fail += 1
                 let message = (error as? LocalizedError)?.errorDescription ?? "\(error)"
                 failures.append("\(item.label)：\(message)")
                 print("\(pad(item.label)) ✕        \(message)")
@@ -244,12 +245,10 @@ enum SelfTest {
                     pass += 1
                     print("\(pad("同名避让")) ✓        \(second.lastPathComponent)")
                 } else {
-                    fail += 1
                     failures.append("同名避让：第二次输出覆盖了第一次")
                     print("\(pad("同名避让")) ✕        同名文件被覆盖")
                 }
             } catch {
-                fail += 1
                 failures.append("同名避让：\(error)")
                 print("\(pad("同名避让")) ✕        \(error)")
             }
@@ -268,7 +267,6 @@ enum SelfTest {
                 pass += 1
                 print("\(pad("批量转换")) ✓        \(okCount) 个文件")
             } else {
-                fail += 1
                 failures.append("批量转换：\(okCount)/\(batch.count) 成功")
                 print("\(pad("批量转换")) ✕        \(okCount)/\(batch.count)")
             }
@@ -283,8 +281,7 @@ enum SelfTest {
                 guard let out = try? model.render() else { return false }
                 return TrimExport.size(out) > 0
             }
-            if ok { pass += 1 } else { fail += 1; failures.append("标注渲染失败") }
-            print("\(pad("标注（涂黑+画笔）")) \(ok ? "✓" : "✕")")
+            record("标注（涂黑+画笔）", ok, "标注渲染失败")
         }
 
         // 修剪：截 0.3 秒，确认产物时长变短
@@ -294,10 +291,9 @@ enum SelfTest {
                 let trimmed = try TrimExport.run(url: mp4, start: 0.1, end: 0.4, isAudioOnly: false)
                 let after = TrimExport.duration(trimmed)
                 let ok = after > 0 && after < original
-                if ok { pass += 1 } else { fail += 1; failures.append("修剪后时长没有变短") }
-                print("\(pad("视频修剪")) \(ok ? "✓" : "✕")        \(String(format: "%.2f", original))s → \(String(format: "%.2f", after))s")
+                record("视频修剪", ok, "修剪后时长没有变短", "\(String(format: "%.2f", original))s → \(String(format: "%.2f", after))s")
             } catch {
-                fail += 1; failures.append("修剪失败：\(error)")
+                failures.append("修剪失败：\(error)")
                 print("\(pad("视频修剪")) ✕        \(error)")
             }
         }
@@ -312,10 +308,9 @@ enum SelfTest {
                                                     options: CompressionOptions.make(.smaller)) { _ in }
                     let size = (try? FileManager.default.attributesOfItem(atPath: output.path)[.size] as? Int64) ?? 0
                     let ok = size > 0 && size < original
-                    if ok { pass += 1 } else { fail += 1; failures.append("压缩没有变小") }
-                    print("\(pad("压缩（最小体积）")) \(ok ? "✓" : "✕")        \(original) → \(size) B")
+                    record("压缩（最小体积）", ok, "压缩没有变小", "\(original) → \(size) B")
                 } catch {
-                    fail += 1; failures.append("压缩失败：\(error)")
+                    failures.append("压缩失败：\(error)")
                 }
             }
         }
@@ -330,10 +325,8 @@ enum SelfTest {
                 do {
                     let codes = try QRReader.read(url)
                     let ok = codes.first == "https://example.com/totori"
-                    if ok { pass += 1 } else { fail += 1; failures.append("二维码识别结果不对：\(codes)") }
-                    print("\(pad("二维码识别")) \(ok ? "✓" : "✕")        读到 \(codes.first ?? "-")")
+                    record("二维码识别", ok, "二维码识别结果不对：\(codes)", "读到 \(codes.first ?? "-")")
                 } catch {
-                    fail += 1
                     failures.append("二维码识别失败：\(error)")
                 }
             }
@@ -348,18 +341,15 @@ enum SelfTest {
                 let merged = try ToolRunner.mergePDF(urls: [a, b])
                 let mergedDoc = PDFDocument(url: merged)
                 let mergedOK = (mergedDoc?.pageCount ?? 0) == 2
-                if mergedOK { pass += 1 } else { fail += 1; failures.append("PDF 合并：页数不对") }
-                print("\(pad("PDF 合并")) \(mergedOK ? "✓" : "✕")        共 \(mergedDoc?.pageCount ?? 0) 页")
+                record("PDF 合并", mergedOK, "PDF 合并：页数不对", "共 \(mergedDoc?.pageCount ?? 0) 页")
 
                 try ToolRunner.splitPDF(merged)
                 let folder = merged.deletingLastPathComponent()
                     .appendingPathComponent("\(merged.deletingPathExtension().lastPathComponent)-拆页")
                 let parts = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil))?.count ?? 0
                 let splitOK = parts == 2
-                if splitOK { pass += 1 } else { fail += 1; failures.append("PDF 拆分：得到 \(parts) 份") }
-                print("\(pad("PDF 拆分")) \(splitOK ? "✓" : "✕")        拆出 \(parts) 份")
+                record("PDF 拆分", splitOK, "PDF 拆分：得到 \(parts) 份", "拆出 \(parts) 份")
             } catch {
-                fail += 1
                 failures.append("PDF 合并/拆分：\(error)")
                 print("\(pad("PDF 合并/拆分")) ✕        \(error)")
             }
@@ -385,8 +375,7 @@ enum SelfTest {
                     detail = "\(w)×\(h)（期望 100×200）"
                 } catch { detail = "\(error)" }
             }
-            if ok { pass += 1 } else { fail += 1; failures.append("WebP 方向：\(detail)") }
-            print("\(pad("竖图 → WebP 方向")) \(ok ? "✓" : "✕")        \(detail)")
+            record("竖图 → WebP 方向", ok, "WebP 方向：\(detail)", "\(detail)")
         }
 
         // AVIF/BMP/GIF/JP2 与 PNG/JPEG 走同一条管线：竖图方向正确、遵守清元数据与缩边、JP2 能写出
@@ -418,8 +407,7 @@ enum SelfTest {
                     } catch { problems.append("\(ext)：\((error as? LocalizedError)?.errorDescription ?? "\(error)")") }
                 }
             } else { problems.append("无法生成方向样本") }
-            if problems.isEmpty { pass += 1 } else { fail += 1; failures.append("AVIF/BMP/GIF/JP2 选项：\(problems.joined(separator: "；"))") }
-            print("\(pad("AVIF/BMP/GIF/JP2 选项")) \(problems.isEmpty ? "✓" : "✕")        \(problems.isEmpty ? "方向、清元数据、缩边均生效" : problems.joined(separator: "；"))")
+            record("AVIF/BMP/GIF/JP2 选项", problems.isEmpty, "AVIF/BMP/GIF/JP2 选项：\(problems.joined(separator: "；"))", "\(problems.isEmpty ? "方向、清元数据、缩边均生效" : problems.joined(separator: "；"))")
         }
 
         // 视频码率按分辨率自适应：1080p30 与旧固定值（6M）接近，4K 更高、小分辨率更低，且不超过源码率
@@ -438,8 +426,7 @@ enum SelfTest {
                 && parsed.width == 1280 && parsed.height == 720 && parsed.duration == 12.5
                 && parsed.videoBitsPerSecond == 3_500_000 && abs((parsed.fps ?? 0) - 29.97) < 0.01
             let detail = "1080p=\(hd / 1000)k 4K=\(uhd / 1000)k 480p=\(sd / 1000)k"
-            if ok { pass += 1 } else { fail += 1; failures.append("视频码率自适应：\(detail) 封顶=\(capped) 下限=\(floor) 解析=\(parsed)") }
-            print("\(pad("视频码率自适应")) \(ok ? "✓" : "✕")        \(detail)")
+            record("视频码率自适应", ok, "视频码率自适应：\(detail) 封顶=\(capped) 下限=\(floor) 解析=\(parsed)", "\(detail)")
         }
 
         // 多音轨：mp4/mkv 输出保留全部音轨；无音轨的源也能转成视频
@@ -478,8 +465,7 @@ enum SelfTest {
                     catch { problems.append("无音轨源转 mp4：\((error as? LocalizedError)?.errorDescription ?? "\(error)")") }
                 }
             } else { problems.append("无法生成多音轨样本") }
-            if problems.isEmpty { pass += 1 } else { fail += 1; failures.append("多音轨：\(problems.joined(separator: "；"))") }
-            print("\(pad("多音轨保留")) \(problems.isEmpty ? "✓" : "✕")        \(problems.isEmpty ? "mp4/mov/mkv/webm 均保留 2 条音轨" : problems.joined(separator: "；"))")
+            record("多音轨保留", problems.isEmpty, "多音轨：\(problems.joined(separator: "；"))", "\(problems.isEmpty ? "mp4/mov/mkv/webm 均保留 2 条音轨" : problems.joined(separator: "；"))")
         }
 
         // 复用的文档引擎配置被写坏（例如转换中途被取消）时，应自动改用干净配置并恢复
@@ -497,8 +483,7 @@ enum SelfTest {
                     && FileManager.default.fileExists(atPath: healed.path)
                 detail = ok ? "损坏后转换成功，配置已重建" : "输出缺失"
             } catch { detail = "\((error as? LocalizedError)?.errorDescription ?? "\(error)")" }
-            if ok { pass += 1 } else { fail += 1; failures.append("文档引擎配置损坏恢复：\(detail)") }
-            print("\(pad("文档引擎配置损坏恢复")) \(ok ? "✓" : "✕")        \(detail)")
+            record("文档引擎配置损坏恢复", ok, "文档引擎配置损坏恢复：\(detail)", "\(detail)")
         }
 
         // 同批文档一次启动转换：命中暂存的文件不再单独启动；同名文件与被改动的文件走单独流程
@@ -521,33 +506,31 @@ enum SelfTest {
                     sources.append(docx)
                 }
                 let target = batchRoot.appendingPathComponent("out")
-                let before = DocumentPrefetch.hits
-                ConversionService.prefetchDocuments(sources: sources, format: pdf, options: .none)
-                var outputs: [URL] = []
-                for source in sources {
-                    outputs.append(try ConversionService.convert(source: source, format: pdf, to: target) { _ in })
+                var batch: DocumentPrefetch?
+                func convert(_ inputs: [URL], afterPrepare: () -> Void = {}) -> [URL] {
+                    ConversionService.batch(inputs, format: pdf, options: .none, cancellation: ConversionCancellation(),
+                        onPrepared: { batch = $0; afterPrepare() }, directory: { _ in target }).compactMap(\.output)
                 }
-                let batchHits = DocumentPrefetch.hits - before
-                ConversionService.clearPrefetchedDocuments()
-
-                // 预转换之后源文件被改动：该文件的暂存结果必须作废
+                var nested = 0
+                let outputs = convert(sources) {
+                    let other = batchRoot.appendingPathComponent("overlap")
+                    nested = ConversionService.batch(Array(sources.prefix(2)), format: pdf, options: .none,
+                        cancellation: ConversionCancellation(), directory: { _ in other }).compactMap(\.output).count
+                }
+                let batchHits = batch?.hits ?? 0
                 let pair = Array(sources.prefix(2))
-                let beforeStale = DocumentPrefetch.hits
-                ConversionService.prefetchDocuments(sources: pair, format: pdf, options: .none)
                 let text = pair[0].deletingPathExtension().appendingPathExtension("txt")
                 try "改过的内容，长度也不同\n".write(to: text, atomically: true, encoding: .utf8)
-                try fm.removeItem(at: pair[0])
-                _ = try Shell.run(textutil, ["-convert", "docx", "-output", pair[0].path, text.path])
-                for source in pair { _ = try ConversionService.convert(source: source, format: pdf, to: target) { _ in } }
-                let staleHits = DocumentPrefetch.hits - beforeStale
-                ConversionService.clearPrefetchedDocuments()
-
+                let changed = convert(pair) {
+                    try? fm.removeItem(at: pair[0])
+                    _ = try? Shell.run(textutil, ["-convert", "docx", "-output", pair[0].path, text.path])
+                }
+                let staleHits = batch?.hits ?? 0
                 let allExist = outputs.allSatisfy { Engine.fileSize($0) > 100 }
-                ok = batchHits == 3 && allExist && staleHits == 1
-                detail = "命中 \(batchHits)/3（同名 2 个单独转换），改动后命中 \(staleHits)/1，输出 \(outputs.count) 个"
+                ok = nested == 2 && batchHits == 3 && outputs.count == sources.count && allExist && staleHits == 1 && changed.count == 2
+                detail = "嵌套批次 \(nested)/2，命中 \(batchHits)/3（同名 2 个单独转换），改动后命中 \(staleHits)/1，输出 \(outputs.count) 个"
             } catch { detail = "\((error as? LocalizedError)?.errorDescription ?? "\(error)")" }
-            if ok { pass += 1 } else { fail += 1; failures.append("文档批量预转换：\(detail)") }
-            print("\(pad("文档批量一次启动")) \(ok ? "✓" : "✕")        \(detail)")
+            record("文档批量一次启动", ok, "文档批量预转换：\(detail)", "\(detail)")
         }
 
         // 没有扩展名 / 扩展名不对的文件：按文件头识别类型，并能真正转换
@@ -581,8 +564,7 @@ enum SelfTest {
             if let url = stage("txt", as: "不认识的扩展名.xyz") {
                 if FormatCatalog.kind(of: url) != .unknown { problems.append("纯文本不应被文件头误判") }
             }
-            if problems.isEmpty { pass += 1 } else { fail += 1; failures.append("文件头识别：\(problems.joined(separator: "；"))") }
-            print("\(pad("无扩展名文件识别")) \(problems.isEmpty ? "✓" : "✕")        \(problems.isEmpty ? "按文件头识别类型并成功转换" : problems.joined(separator: "；"))")
+            record("无扩展名文件识别", problems.isEmpty, "文件头识别：\(problems.joined(separator: "；"))", "\(problems.isEmpty ? "按文件头识别类型并成功转换" : problems.joined(separator: "；"))")
         }
 
         // 字幕：mkv 保留、mp4/mov 转 mov_text、webm 转 WebVTT；avi 不保留但不能因此失败
@@ -621,8 +603,7 @@ enum SelfTest {
                     } catch { problems.append("\(ext)：\((error as? LocalizedError)?.errorDescription ?? "\(error)")") }
                 }
             } else { problems.append("无法生成字幕样本") }
-            if problems.isEmpty { pass += 1 } else { fail += 1; failures.append("字幕轨：\(problems.joined(separator: "；"))") }
-            print("\(pad("字幕轨保留")) \(problems.isEmpty ? "✓" : "✕")        \(problems.isEmpty ? "mkv / mp4 / webm 保留，avi 不保留且不失败" : problems.joined(separator: "；"))")
+            record("字幕轨保留", problems.isEmpty, "字幕轨：\(problems.joined(separator: "；"))", "\(problems.isEmpty ? "mkv / mp4 / webm 保留，avi 不保留且不失败" : problems.joined(separator: "；"))")
         }
 
         // 不同队列（图片 / 文档）同时写出同名 PDF：输出名必须各不相同，且全部成功
@@ -655,8 +636,7 @@ enum SelfTest {
             let onDisk = (try? fm.contentsOfDirectory(atPath: dir.path).filter { $0.hasSuffix(".pdf") }.count) ?? 0
             let ok = errors.isEmpty && outputs.count == 8 && distinct == 8 && onDisk == 8
             let detail = ok ? "8 个并发同名输出全部成功且互不覆盖" : "成功 \(outputs.count)，不同名 \(distinct)，磁盘 \(onDisk)，错误 \(errors.prefix(1))"
-            if ok { pass += 1 } else { fail += 1; failures.append("并发同名输出：\(detail)") }
-            print("\(pad("跨队列并发同名输出")) \(ok ? "✓" : "✕")        \(detail)")
+            record("跨队列并发同名输出", ok, "并发同名输出：\(detail)", "\(detail)")
         }
 
         // 偏好迁移：旧 xiaoju.* 键复制为 totori.*，不覆盖新值，只迁移一次
@@ -678,8 +658,7 @@ enum SelfTest {
                 && defaults.object(forKey: "totori.later") == nil
                 && defaults.object(forKey: "unrelated.key") == nil
             defaults.removePersistentDomain(forName: suite)
-            if ok { pass += 1 } else { fail += 1; failures.append("偏好迁移：首次迁移 \(first) 个键，再次 \(second)") }
-            print("\(pad("偏好迁移")) \(ok ? "✓" : "✕")        xiaoju.* → totori.*，不覆盖、只迁移一次")
+            record("偏好迁移", ok, "偏好迁移：首次迁移 \(first) 个键，再次 \(second)", "xiaoju.* → totori.*，不覆盖、只迁移一次")
         }
 
         // 日志轮转：超过上限就转存为 .1，旧的转存被覆盖，未超限不动
@@ -697,8 +676,7 @@ enum SelfTest {
             DiagLog.rotateIfNeeded(log, limit: 5_000)
             let replaced = ((try? Data(contentsOf: archive).count) ?? 0) == 7_000
             let ok = untouched && rotated && replaced
-            if ok { pass += 1 } else { fail += 1; failures.append("日志轮转：未超限=\(untouched) 转存=\(rotated) 覆盖旧转存=\(replaced)") }
-            print("\(pad("日志轮转")) \(ok ? "✓" : "✕")        超限转存为 .1 并覆盖旧转存")
+            record("日志轮转", ok, "日志轮转：未超限=\(untouched) 转存=\(rotated) 覆盖旧转存=\(replaced)", "超限转存为 .1 并覆盖旧转存")
         }
 
         // 清除元数据时重绘像素，必须沿用原图色彩空间（如 Display P3），不能压成 DeviceRGB
@@ -716,8 +694,7 @@ enum SelfTest {
                     detail = "输出色彩空间：\(name)"
                 } catch { detail = "\(error)" }
             }
-            if ok { pass += 1 } else { fail += 1; failures.append("清元数据后色彩空间：\(detail)") }
-            print("\(pad("清元数据保留色域")) \(ok ? "✓" : "✕")        \(detail)")
+            record("清元数据保留色域", ok, "清元数据后色彩空间：\(detail)", "\(detail)")
         }
 
         // 16 位图清除元数据后仍应是 16 位，不能被压成 8 位
@@ -734,8 +711,7 @@ enum SelfTest {
                     detail = "输出位深：\(bits)-bit"
                 } catch { detail = "\(error)" }
             }
-            if ok { pass += 1 } else { fail += 1; failures.append("清元数据后位深：\(detail)") }
-            print("\(pad("清元数据保留 16 位")) \(ok ? "✓" : "✕")        \(detail)")
+            record("清元数据保留 16 位", ok, "清元数据后位深：\(detail)", "\(detail)")
         }
 
         // 长任务超时：无进展会被中止，持续有进展则不受总时长限制
@@ -744,16 +720,14 @@ enum SelfTest {
             let stalled = try Shell.run("/bin/sleep", ["30"], idleTimeout: 1)
             let stalledElapsed = Date().timeIntervalSince(began)
             let ok = stalled.timedOut && stalledElapsed < 10
-            if ok { pass += 1 } else { fail += 1; failures.append("无进展进程未在空闲超时内中止") }
-            print("\(pad("无进展超时中止")) \(ok ? "✓" : "✕")        \(String(format: "%.1f", stalledElapsed))s")
+            record("无进展超时中止", ok, "无进展进程未在空闲超时内中止", "\(String(format: "%.1f", stalledElapsed))s")
 
             let busy = try Shell.run("/bin/sh", ["-c", "for i in 1 2 3 4; do echo tick; sleep 0.7; done"],
                                      idleTimeout: 1)
             let busyOK = !busy.timedOut && busy.status == 0
-            if busyOK { pass += 1 } else { fail += 1; failures.append("持续有进展的进程被空闲超时误杀") }
-            print("\(pad("持续进展不被误杀")) \(busyOK ? "✓" : "✕")        总耗时超过空闲阈值仍完成")
+            record("持续进展不被误杀", busyOK, "持续有进展的进程被空闲超时误杀", "总耗时超过空闲阈值仍完成")
         } catch {
-            fail += 1; failures.append("超时用例异常：\(error)")
+            failures.append("超时用例异常：\(error)")
             print("\(pad("空闲超时")) ✕        \(error)")
         }
 
@@ -766,10 +740,9 @@ enum SelfTest {
                 ["-c", "printf '\\344\\270'; sleep 0.3; printf '\\255\\n'; printf tail"], onStdoutLine: { lines.append($0) })
             let splitOK = lines == ["中", "tail"] && split.stdout == "中\ntail"
             let ok = bigOK && splitOK
-            if ok { pass += 1 } else { fail += 1; failures.append("子进程输出：大输出=\(bigOK) 分块字符=\(splitOK) \(lines)") }
-            print("\(pad("子进程输出完整性")) \(ok ? "✓" : "✕")        大输出尾行、分块中文、无换行末行")
+            record("子进程输出完整性", ok, "子进程输出：大输出=\(bigOK) 分块字符=\(splitOK) \(lines)", "大输出尾行、分块中文、无换行末行")
         } catch {
-            fail += 1; failures.append("子进程输出用例异常：\(error)")
+            failures.append("子进程输出用例异常：\(error)")
             print("\(pad("子进程输出完整性")) ✕        \(error)")
         }
 
@@ -802,12 +775,11 @@ enum SelfTest {
             let textOK = content.contains("第二页 Beta") && content.contains("Gamma")
             let ok = folderOK && againOK && oneOK && textOK
             if ok { pass += 1 } else {
-                fail += 1
                 failures.append("PDF 转图片/文字：文件夹=\(folderOK) \(pages) \(String(describing: firstSize)) 避让=\(againOK) 单页=\(oneOK) 文字=\(textOK)")
             }
             print("\(pad("PDF 逐页图片与文字")) \(ok ? "✓" : "✕")        3 页出文件夹、单页出文件、同名避让、文字提取")
         } catch {
-            fail += 1; failures.append("PDF 转图片/文字用例异常：\(error)")
+            failures.append("PDF 转图片/文字用例异常：\(error)")
             print("\(pad("PDF 逐页图片与文字")) ✕        \(error)")
         }
 
@@ -835,12 +807,11 @@ enum SelfTest {
                 let pagesOK = folder.lastPathComponent == "长文 - PNG 页面" && pageCount >= 2
                 let ok = csvOK && odsOK && pagesOK
                 if ok { pass += 1 } else {
-                    fail += 1
                     failures.append("表格互转/逐页图片：CSV 往返=\(csvOK) \(roundTrip.debugDescription) ODS=\(odsOK) 多页=\(pagesOK)（\(pageCount) 页）")
                 }
                 print("\(pad("表格互转与文档逐页出图")) \(ok ? "✓" : "✕")        CSV↔Excel 往返、Excel→ODS、长文本 \(pageCount) 页出文件夹")
             } catch {
-                fail += 1; failures.append("表格互转/逐页图片用例异常：\(error)")
+                failures.append("表格互转/逐页图片用例异常：\(error)")
                 print("\(pad("表格互转与文档逐页出图")) ✕        \(error)")
             }
         }
@@ -859,8 +830,7 @@ enum SelfTest {
                 ("TS 源码不当视频", FormatCatalog.kind(of: code) == .unknown),
             ]
             let bad = checks.filter { !$0.1 }.map(\.0)
-            if bad.isEmpty { pass += 1 } else { fail += 1; failures.append("输入格式识别：\(bad.joined(separator: "、"))") }
-            print("\(pad("新增输入格式识别")) \(bad.isEmpty ? "✓" : "✕")        \(checks.count) 条规则\(bad.isEmpty ? "" : "，失败：" + bad.joined(separator: "、"))")
+            record("新增输入格式识别", bad.isEmpty, "输入格式识别：\(bad.joined(separator: "、"))", "\(checks.count) 条规则\(bad.isEmpty ? "" : "，失败：" + bad.joined(separator: "、"))")
         }
 
         // 第二、三组：动图转视频、HEVC/ProRes、视频封面、图标、SVG 直接渲染、压缩包解压与重新打包
@@ -927,10 +897,9 @@ enum SelfTest {
             results.append(("ZIP 不重新打包成 ZIP", !exts("a.zip").contains("repack") && exts("a.zip").contains("tgz")))
             results.append(("tar.gz 不再转 tar.gz", !exts("a.tar.gz").contains("tgz") && exts("a.tar.gz").contains("repack")))
             let bad = results.filter { !$0.1 }.map(\.0)
-            if bad.isEmpty { pass += 1 } else { fail += 1; failures.append("新增转换：\(bad.joined(separator: "、"))") }
-            print("\(pad("动图/HEVC/图标/解压等")) \(bad.isEmpty ? "✓" : "✕")        \(results.count) 项\(bad.isEmpty ? "" : "，失败：" + bad.joined(separator: "、"))")
+            record("动图/HEVC/图标/解压等", bad.isEmpty, "新增转换：\(bad.joined(separator: "、"))", "\(results.count) 项\(bad.isEmpty ? "" : "，失败：" + bad.joined(separator: "、"))")
         } catch {
-            fail += 1; failures.append("新增转换用例异常：\(error)")
+            failures.append("新增转换用例异常：\(error)")
             print("\(pad("动图/HEVC/图标/解压等")) ✕        \(error)")
         }
 
@@ -956,20 +925,19 @@ enum SelfTest {
                 ("多文件取交集", exts(["a.docx", "b.pdf"]) == ["html", "txt", "png", "jpg"]),
             ]
             let bad = checks.filter { !$0.1 }.map(\.0)
-            if bad.isEmpty { pass += 1 } else { fail += 1; failures.append("输出格式过滤：\(bad.joined(separator: "、"))") }
-            print("\(pad("输出格式按输入过滤")) \(bad.isEmpty ? "✓" : "✕")        \(checks.count) 条规则\(bad.isEmpty ? "" : "，失败：" + bad.joined(separator: "、"))")
+            record("输出格式按输入过滤", bad.isEmpty, "输出格式过滤：\(bad.joined(separator: "、"))", "\(checks.count) 条规则\(bad.isEmpty ? "" : "，失败：" + bad.joined(separator: "、"))")
         }
 
         print("-------------------------------------------------------------")
-        print("通过 \(pass) 项，失败 \(fail) 项")
+        print("通过 \(pass) 项，失败 \(failures.count) 项")
         if !failures.isEmpty {
             print("")
             print("失败明细：")
             failures.forEach { print("  - \($0)") }
         }
         print("")
-        print(fail == 0 ? "结果：全部通过 ✅" : "结果：有失败项 ❌")
-        return fail == 0 ? 0 : 1
+        print(failures.isEmpty ? "结果：全部通过 ✅" : "结果：有失败项 ❌")
+        return failures.isEmpty ? 0 : 1
     }
 
     /// 用 ImageIO 把一张图重新编码成指定类型（造 PSD/EXR/TGA/JP2 样本）

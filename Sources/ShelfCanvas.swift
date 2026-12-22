@@ -33,7 +33,6 @@ final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLP
     var isDragDestinationActive = false
     var hasActiveDragSession: Bool { isDragSourceActive || isDragDestinationActive }
 
-    var debugNotice: String? { notice }
     func debugSetDragSession(_ active: Bool) { isDragSourceActive = active }
     func debugSetDestinationDragSession(_ active: Bool) { isDragDestinationActive = active }
     func debugSimulateDelivery(urls: [URL]) { finishDrag(urls: urls, operation: NSDragOperation.copy, returnedToShelf: false) }
@@ -46,8 +45,7 @@ final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLP
 
     var draggedURLs: [URL] = []
     var snapshots: [String: FileMetadataSnapshot] = [:]
-    var thumbnails: [String: CGImage] = [:]
-    var thumbStamps: [String: String] = [:]
+    var thumbnails: [String: (stamp: FileMetadataKey, image: CGImage)] = [:]
     var thumbnailLoading: Set<String> = []
     var wantedThumbnailPaths: Set<String> = []
     var loadingPaths: Set<String> = []
@@ -130,7 +128,6 @@ final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLP
         let keep = Set(wanted.compactMap { files.indices.contains($0) ? files[$0].path : nil })
         wantedThumbnailPaths = keep
         thumbnails = thumbnails.filter { keep.contains($0.key) }
-        thumbStamps = thumbStamps.filter { keep.contains($0.key) }
         loadThumbnails(for: wanted.compactMap { files.indices.contains($0) ? files[$0] : nil })
     }
 
@@ -138,14 +135,13 @@ final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLP
     func loadThumbnails(for urls: [URL], force: Bool = false) {
         for url in urls {
             let key = url.path
-            let currentStamp = ShelfThumbnailStore.shared.signature(for: url)
-            if thumbStamps[key] != currentStamp {
+            let currentStamp = FileMetadataKey(url)
+            if thumbnails[key]?.stamp != currentStamp {
                 thumbnails[key] = nil
-                thumbStamps[key] = nil
                 needsDisplay = true
             }
             if thumbnailLoading.contains(key) { continue }
-            if !force, thumbnails[key] != nil, thumbStamps[key] == currentStamp { continue }
+            if !force, thumbnails[key] != nil { continue }
             thumbnailLoading.insert(key)
             Task { @MainActor [weak self] in
                 let result = await ShelfThumbnailStore.shared.load(url, maxPixel: 220)
@@ -154,24 +150,11 @@ final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLP
                 guard let result, self.files.contains(url), self.wantedThumbnailPaths.contains(key) else { return }
 
                 // 文件已被替换：丢弃旧结果并立即排新的一次
-                guard ShelfThumbnailStore.shared.signature(for: url) == result.stamp else {
+                guard FileMetadataKey(url) == result.stamp else {
                     self.loadThumbnails(for: [url], force: true)
                     return
                 }
-                guard self.files.contains(url) else {
-                    self.thumbnails[key] = nil
-                    self.thumbStamps[key] = nil
-                    return
-                }
-                // 生成失败也要清掉旧图，避免显示过期缩略图
-                guard let image = result.image else {
-                    self.thumbnails[key] = nil
-                    self.thumbStamps[key] = nil
-                    self.needsDisplay = true
-                    return
-                }
-                self.thumbnails[key] = image
-                self.thumbStamps[key] = result.stamp
+                self.thumbnails[key] = result.image.map { (result.stamp, $0) }
                 self.needsDisplay = true
             }
         }
@@ -225,7 +208,7 @@ final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLP
         return cellFrames.filter { $0.value.intersects(contentViewport) }.count
     }
     func debugThumbnailSize(for url: URL) -> NSSize? {
-        thumbnails[url.path].map { NSSize(width: $0.width, height: $0.height) }
+        thumbnails[url.path].map { NSSize(width: $0.image.width, height: $0.image.height) }
     }
     var debugThumbnailCount: Int { thumbnails.count }
     func debugDragPreviewFrame(for index: Int) -> CGRect? {
@@ -389,7 +372,6 @@ final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLP
         selectionAnchor = nil
         snapshots.removeAll()
         thumbnails.removeAll()
-        thumbStamps.removeAll()
         wantedThumbnailPaths.removeAll()
         scrollY = 0
         needsDisplay = true
@@ -401,7 +383,7 @@ final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLP
         recordRemoval(removed, indices: doomed.sorted())
         setNotice("已移除 \(removed.count) 个")
         files = files.enumerated().filter { !doomed.contains($0.offset) }.map(\.element)
-        for url in removed { snapshots[url.path] = nil; thumbnails[url.path] = nil; thumbStamps[url.path] = nil }
+        for url in removed { snapshots[url.path] = nil; thumbnails[url.path] = nil }
         selection.removeAll()
         refreshVisibleThumbnails()
         needsDisplay = true

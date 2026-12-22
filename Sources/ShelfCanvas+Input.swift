@@ -155,7 +155,7 @@ extension ShelfCanvas {
         let doomedIndices = files.enumerated().filter { urls.contains($0.element) }.map(\.offset)
         let doomedURLs = files.enumerated().filter { urls.contains($0.element) }.map(\.element)
         recordRemoval(doomedURLs, indices: doomedIndices)
-        for url in doomedURLs { snapshots[url.path] = nil; thumbnails[url.path] = nil; thumbStamps[url.path] = nil }
+        for url in doomedURLs { snapshots[url.path] = nil; thumbnails[url.path] = nil }
 
         let delivered = Set(urls.map(\.path))
         // 未被拖走的选中项，删除后按 URL 重新映射

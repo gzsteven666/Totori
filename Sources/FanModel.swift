@@ -149,15 +149,13 @@ final class FanModel: ObservableObject {
     /// 花瓣依次张开的进度（0→1），由定时器驱动，不依赖 SwiftUI 隐式动画
     @Published var bloom: Double = 1
 
-    var petalWidth: CGFloat {
-        switch items.count {
-        case 0...8:  return 110
-        case 9...11: return 100
-        default:     return 88
-        }
+    private static func petalSize(_ count: Int) -> CGSize {
+        let width: CGFloat = count <= 8 ? 110 : (count <= 11 ? 100 : 88)
+        return CGSize(width: width, height: max(52, width * 0.60))
     }
 
-    var petalHeight: CGFloat { max(52, petalWidth * 0.60) }
+    var petalWidth: CGFloat { Self.petalSize(items.count).width }
+    var petalHeight: CGFloat { Self.petalSize(items.count).height }
 
     var radius: CGFloat { FanModel.radiusFor(items: items.count) }
 
@@ -172,12 +170,11 @@ final class FanModel: ObservableObject {
 
     static func radiusFor(items count: Int) -> CGFloat {
         guard count > 1 else { return 140 }
-        let width: CGFloat = count <= 8 ? 110 : (count <= 11 ? 100 : 88)
-        let height = max(52, width * 0.60)
+        let size = petalSize(count)
         let scale = hoverScale(forCount: count)
         // 水平矩形，给其中一片选中放大留出间距。
-        let radius = FavoritePreviewGeometry.minimumRadius(count: count, width: width * (1 + scale) / 2,
-                                                          height: height * (1 + scale) / 2)
+        let radius = FavoritePreviewGeometry.minimumRadius(count: count, width: size.width * (1 + scale) / 2,
+                                                          height: size.height * (1 + scale) / 2)
         return ceil(max(140, radius))
     }
 

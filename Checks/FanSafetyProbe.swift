@@ -6,11 +6,7 @@ enum FanSafetyProbe {
     /// 验证 Esc 后的同次按住不会重新打开花瓣，抬起后新手势与菜单仍可使用。
     static func run() -> Int32 {
         _ = NSApplication.shared
-        var failed = 0, passed = 0
-        func expect(_ value: Bool, _ label: String) {
-            if value { passed += 1 } else { failed += 1 }
-            print("\(value ? "PASS" : "FAIL") \(label)")
-        }
+        let expect = ProbeReport()
         let controller = FanController.shared
         let file = ProbeFixtures.inputs.appendingPathComponent("抓取测试-B.png")
         controller.debugSuppressActions = true
@@ -71,12 +67,11 @@ enum FanSafetyProbe {
         expect(controller.debugVisible, "文件拖动随后开始：呼出花瓣")
         controller.hide()
         controller.tick(buttonDown: false, modifiers: FanModifiers(), at: point)
-        controller.debugPresentMenuMode(urls: [file])
+        controller.showMenu(mode: .convert, urls: [file])
         let beforeMenu = controller.debugApplyCount
-        controller.debugClick(at: 1)
-        controller.debugClick(at: 1)
+        controller.selectMenuItem(at: 1)
+        controller.selectMenuItem(at: 1)
         expect(controller.debugApplyCount == beforeMenu + 1 && !controller.debugVisible, "菜单入口仍执行一次并收起")
-        print("RESULT \(passed) passed, \(failed) failed")
-        return failed == 0 ? 0 : 1
+        return expect.finish()
     }
 }

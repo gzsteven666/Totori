@@ -3,19 +3,10 @@ import SwiftUI
 
 /// 设置面板：拖拽快捷键、外观、压缩默认值。
 @MainActor
-final class SettingsWindow {
-    static let shared = SettingsWindow()
-
-    private var panel: NSPanel?
-
-    func present() {
-        let content = SettingsView()
-        panel?.orderOut(nil)
-        let panel = PanelKit.make(title: "Totori · 设置",
-                                  size: NSSize(width: 600, height: 640),
-                                  content: content)
-        self.panel = panel
-        PanelKit.present(panel)
+enum SettingsWindow {
+    private static let panel = PanelKit()
+    static func present() {
+        panel.show("Totori · 设置", width: 600, height: 640, content: SettingsView())
     }
 }
 
@@ -143,7 +134,7 @@ struct SettingsView: View {
                     Text(SettingsPresentation.favoritesHint)
                         .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
                     Spacer(minLength: 0)
-                    Button("管理常用格式…") { FavoriteFormatsWindow.shared.present() }
+                    Button("管理常用格式…") { FavoriteFormatsWindow.present() }
                         .controlSize(.small).accessibilityIdentifier("favorites.manage")
                 }
             }
@@ -160,46 +151,32 @@ struct SettingsView: View {
 
     private var conversionSection: some View {
         VStack(alignment: .leading, spacing: 18) {
-            section("转换质量") {
-                Picker("", selection: $convertQuality) {
-                    Text("不指定").tag("")
-                    ForEach(CompressionPreset.allCases) { preset in
-                        Text(preset.title).tag(preset.rawValue)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .tint(Palette.brand)
-                .accentColor(Palette.brand)
-                .accessibilityIdentifier("settings.convertQuality")
-                Text(SettingsPresentation.qualityHint)
-                    .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(SettingsPresentation.qualityScene(convertQuality))
-                    .font(.system(size: Palette.TypeSize.label)).foregroundStyle(Palette.textPrimary)
-            }
-
-            section("默认压缩档位") {
-                Picker("", selection: $compressPreset) {
-                    ForEach(CompressionPreset.allCases) { preset in
-                        Text(preset.title).tag(preset.rawValue)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .tint(Palette.brand)
-                .accentColor(Palette.brand)
-                .accessibilityIdentifier("settings.compressPreset")
-                Text(SettingsPresentation.compressHint)
-                    .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(SettingsPresentation.qualityScene(compressPreset))
-                    .font(.system(size: Palette.TypeSize.label)).foregroundStyle(Palette.textPrimary)
-            }
+            qualitySection("转换质量", $convertQuality, hint: SettingsPresentation.qualityHint,
+                           identifier: "settings.convertQuality", allowsDefault: true)
+            qualitySection("默认压缩档位", $compressPreset, hint: SettingsPresentation.compressHint,
+                           identifier: "settings.compressPreset", allowsDefault: false)
         }
     }
 
-    // MARK: 外观
+    private func qualitySection(_ title: String, _ selection: Binding<String>, hint: String,
+                                identifier: String, allowsDefault: Bool) -> some View {
+        section(title) {
+            Picker("", selection: selection) {
+                if allowsDefault { Text("不指定").tag("") }
+                ForEach(CompressionPreset.allCases) { Text($0.title).tag($0.rawValue) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .tint(Palette.brand)
+            .accentColor(Palette.brand)
+            .accessibilityIdentifier(identifier)
+            Text(hint)
+                .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(SettingsPresentation.qualityScene(selection.wrappedValue))
+                .font(.system(size: Palette.TypeSize.label)).foregroundStyle(Palette.textPrimary)
+        }
+    }
 
     private var appearanceSection: some View {
         section("外观") {

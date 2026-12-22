@@ -35,15 +35,14 @@ struct FileRowThumbnail: View {
             image = nil
             guard supportsPreview else { return }
             let store = ShelfThumbnailStore.shared
-            let stamp = store.signature(for: url)
-            if let cached = store.cached(url) { image = cached; return }
+            let stamp = FileMetadataKey(url)
             // 浮窗正在生成同一缩略图时等待共用缓存，不重复解码。
             for _ in 0..<60 {
                 guard !Task.isCancelled else { return }
                 // 缓存与浮窗共用尺寸，避免先打开主列表后让浮窗命中较小的图片。
                 if let result = await store.load(url, maxPixel: 220) {
                     guard !Task.isCancelled, result.stamp == stamp,
-                          store.signature(for: url) == stamp else { return }
+                          FileMetadataKey(url) == stamp else { return }
                     image = result.image
                     return
                 }

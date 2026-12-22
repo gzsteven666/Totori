@@ -7,11 +7,7 @@ import CryptoKit
 enum InteractionProbe {
     static func run() -> Int32 {
         _ = NSApplication.shared
-        var passed = 0, failed = 0
-        func expect(_ ok: Bool, _ label: String) {
-            if ok { passed += 1 } else { failed += 1 }
-            print("\(ok ? "PASS" : "FAIL") \(label)")
-        }
+        let expect = ProbeReport()
         let defaults = UserDefaults.standard
         let keyNames = FanMode.allCases.map { "totori.key.\($0.rawValue)" }
         let names = keyNames + ["totori.shelfViewMode"]
@@ -141,8 +137,7 @@ enum InteractionProbe {
         } catch {
             expect(false, "测试样本异常：\(error)")
         }
-        print("RESULT \(passed) passed, \(failed) failed")
-        return failed == 0 ? 0 : 1
+        return expect.finish()
     }
 
     /// 直接比较文件字节，避免仅凭路径存在就声称原件未改变。

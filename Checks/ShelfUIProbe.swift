@@ -16,11 +16,7 @@ enum ShelfUIProbe {
 
     @MainActor
     private static func execute() async -> Int32 {
-        var passed = 0, failed = 0
-        func expect(_ condition: Bool, _ label: String) {
-            if condition { passed += 1 } else { failed += 1 }
-            print("\(condition ? "PASS" : "FAIL") \(label)")
-        }
+        let expect = ProbeReport()
         let defaults = UserDefaults.standard
         let previousMode = defaults.object(forKey: "totori.shelfViewMode")
         defer {
@@ -107,11 +103,9 @@ enum ShelfUIProbe {
             expect(large.debugThumbnailCount == 0, "清空引用释放浮窗缩略图")
             expect(try hash(original) == originalHash, "缩略图与模式操作不修改源图")
         } catch {
-            failed += 1
-            print("FAIL exception: \(error)")
+            expect(false, "exception: \(error)")
         }
-        print("RESULT \(passed) passed, \(failed) failed")
-        return failed == 0 ? 0 : 1
+        return expect.finish()
     }
 
     @MainActor

@@ -4,11 +4,7 @@ import AppKit
 @MainActor
 enum ShelfEnhancementProbe {
     static func run() -> Int32 {
-        var failures = 0
-        func expect(_ ok: Bool, _ label: String) {
-            if !ok { failures += 1 }
-            print("  \(ok ? "✓" : "✕") \(label)")
-        }
+        let expect = ProbeReport(title: "浮窗增强")
 
         _ = NSApplication.shared
         let defaults = UserDefaults.standard
@@ -100,7 +96,6 @@ enum ShelfEnhancementProbe {
         shelf.debugCanvas?.debugSetDragSession(false)
         shelf.hide()
 
-        print(failures == 0 ? "结果：浮窗增强 OK ✅" : "结果：\(failures) 项失败 ❌")
-        return failures == 0 ? 0 : 1
+        return expect.finish()
     }
 }

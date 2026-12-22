@@ -20,28 +20,19 @@ final class CompletionPanel {
         let symbol: String
     }
 
-    private var panel: NSPanel?
-    private(set) var latest: Record?
+    private let panel = PanelKit()
 
     func present(message: String, outputs: [URL], detail: String?, comparisons: [OutputComparison] = [], retry: (() -> Void)? = nil,
                  symbol: String = "checkmark.circle.fill") {
         let record = Record(message: message, outputs: outputs, detail: detail, comparisons: comparisons, retry: retry, symbol: symbol)
-        latest = record
-        let content = CompletionView(record: record) { [weak self] in self?.panel?.orderOut(nil) }
-        panel?.orderOut(nil)
-        let panel = PanelKit.make(title: "Totori · 操作结果", size: NSSize(width: 520, height: 360), content: content)
-        panel.identifier = NSUserInterfaceItemIdentifier("totori.completion")
-        self.panel = panel
-        PanelKit.present(panel)
+        let content = CompletionView(record: record) { [weak self] in self?.panel.hide() }
+        panel.show("Totori · 操作结果", width: 520, height: 360, id: "totori.completion", content: content)
     }
 }
 
 private struct CompletionView: View {
     let record: CompletionPanel.Record
     var close: () -> Void
-    @AppStorage("totori.theme") private var themeRaw = FanTheme.forest.rawValue
-    private var theme: FanTheme { FanTheme(rawValue: themeRaw) ?? .forest }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Label(record.message, systemImage: record.symbol)

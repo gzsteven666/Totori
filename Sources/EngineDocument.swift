@@ -1,9 +1,4 @@
 import Foundation
-import CoreGraphics
-import CoreImage
-import ImageIO
-import UniformTypeIdentifiers
-import Darwin
 
 extension Engine {
     // MARK: 文档
@@ -11,20 +6,13 @@ extension Engine {
     /// 走 LibreOffice 的格式过滤器名
     static func libreOfficeFilter(for ext: String) -> String {
         switch ext {
-        case "pdf":  return "pdf"
-        case "html": return "html"
         case "txt":  return "txt:Text"
-        case "rtf":  return "rtf"
         case "docx": return "docx:MS Word 2007 XML"
-        case "odt":  return "odt"
-        case "epub": return "epub"
         case "md", "markdown": return "md:Markdown"
         case "xlsx": return "xlsx:Calc MS Excel 2007 XML"
         // 逗号分隔、双引号包裹、UTF-8（76），中文在 Excel 和 Numbers 里都能正常打开
         case "csv":  return "csv:Text - txt - csv (StarCalc):44,34,76"
-        case "ods":  return "ods"
         case "pptx": return "pptx:Impress MS PowerPoint 2007 XML"
-        case "odp":  return "odp"
         default:     return ext
         }
     }
@@ -84,6 +72,19 @@ extension Engine {
         progress(1.0)
     }
 
+    /// 单文件与批量共用同一进程协议。由调用方检查实际产物，允许批量部分成功。
+    static func runOffice(_ executable: String, profile: URL, inputs: [URL], filter: String, output: URL) throws -> Bool {
+        let args = ["--headless", "--norestore", "--nolockcheck", "--nodefault",
+                    "-env:UserInstallation=\(profile.absoluteString)", "--convert-to", filter,
+                    "--outdir", output.path] + inputs.map(\.path)
+        do {
+            _ = try Shell.run(executable, args, timeout: min(300 * Double(inputs.count), 3600))
+            try ConversionCancellation.current?.check()
+            return true
+        } catch is CancellationError { throw CancellationError() }
+        catch { return false }
+    }
+
     /// 调 LibreOffice headless；成功写出 destination 返回 true。
     static func libreOfficeConvert(soffice: String,
                                            source: URL,
@@ -102,7 +103,7 @@ extension Engine {
             if source.pathExtension.lowercased() == "xls" {
                 let intermediate = staging.appendingPathComponent("intermediate.xlsx")
                 guard try libreOfficeConvert(soffice: soffice, source: source,
-                    filter: "xlsx:Calc MS Excel 2007 XML", destination: intermediate,
+                    filter: libreOfficeFilter(for: "xlsx"), destination: intermediate,
                     progress: { _ in }) else {
                     throw ConversionError.failed("无法为此 Excel 创建页宽适配副本")
                 }
@@ -113,40 +114,14 @@ extension Engine {
 
         /// 用指定配置目录跑一次转换；成功写出 destination 返回 true。
         func attempt(profile: URL) throws -> Bool {
-            let args = [
-                "--headless", "--norestore", "--nolockcheck", "--nodefault",
-                "-env:UserInstallation=\(profile.absoluteString)",
-                "--convert-to", filter ?? destination.pathExtension,
-                "--outdir", staging.path,
-                input.path,
-            ]
-            do {
-                _ = try Shell.run(soffice, args, timeout: 300)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                // 工具启动失败仍允许原有文档后端兜底；取消绝不走兜底。
-            }
-            try ConversionCancellation.current?.check()
-
+            guard try runOffice(soffice, profile: profile, inputs: [input],
+                                filter: filter ?? destination.pathExtension, output: staging) else { return false }
             let produced = (try? FileManager.default.contentsOfDirectory(at: staging,
                                                                         includingPropertiesForKeys: nil))?
                 .first { $0.pathExtension.lowercased() == destination.pathExtension.lowercased() }
             guard let produced, fileSize(produced) > 0 else { return false }
             try? FileManager.default.removeItem(at: destination)
             try FileManager.default.copyItem(at: produced, to: destination)
-            return true
-        }
-
-        // 命中同批预转换的结果就直接取用，不再启动 LibreOffice。
-        let fitsWidth = layout == .fitWidth && destination.pathExtension.lowercased() == "pdf"
-            && SpreadsheetPDFLayout.supports(source)
-        if !fitsWidth,
-           let cached = DocumentPrefetch.take(source: source, ext: destination.pathExtension, filter: filter) {
-            try? FileManager.default.removeItem(at: destination)
-            try FileManager.default.copyItem(at: cached, to: destination)
-            try? FileManager.default.removeItem(at: cached)
-            progress(1.0)
             return true
         }
 

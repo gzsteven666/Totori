@@ -1,9 +1,4 @@
 import Foundation
-import CoreGraphics
-import CoreImage
-import ImageIO
-import UniformTypeIdentifiers
-import Darwin
 
 // MARK: - 转换引擎
 
@@ -22,6 +17,7 @@ enum Engine {
                         stripMetadata: Bool = false,
                         options: CompressionOptions = .none,
                         cancellation: ConversionCancellation? = nil,
+                        preparedDocument: URL? = nil,
                         progress: @escaping (Double) -> Void) throws -> URL {
         let cancellation = cancellation ?? ConversionCancellation.current
         try cancellation?.check()
@@ -78,18 +74,26 @@ enum Engine {
                                  stripMetadata: stripMetadata, options: options, progress: progress)
             case .document where FormatCatalog.pageImageExts.contains(ext):
                 let folderName = pageFolderName(for: source, ext: ext)
-                produced = try convertToPageImages(source: input, ext: ext, file: pending,
+                if preparedDocument != nil { progress(0.6) }
+                produced = try convertToPageImages(source: preparedDocument ?? input, ext: ext, file: pending,
                                                    folder: staging.appendingPathComponent(folderName, isDirectory: true),
                                                    pageBaseName: source.deletingPathExtension().lastPathComponent,
-                                                   layout: options.spreadsheetPDFLayout, progress: progress)
+                                                   layout: options.spreadsheetPDFLayout) { value in
+                    progress(preparedDocument == nil ? value : 0.6 + 0.4 * value)
+                }
                 if produced != pending { target = directory.appendingPathComponent(folderName, isDirectory: true) }
             case .document where detected == "pdf" && ext == "txt":
                 progress(0.05)
                 try extractPDFText(source: input, destination: pending)
                 progress(1)
             case .document:
-                try convertDocument(source: input, ext: ext, destination: pending,
-                                    layout: options.spreadsheetPDFLayout, progress: progress)
+                if let preparedDocument {
+                    try FileManager.default.copyItem(at: preparedDocument, to: pending)
+                    progress(1)
+                } else {
+                    try convertDocument(source: input, ext: ext, destination: pending,
+                                        layout: options.spreadsheetPDFLayout, progress: progress)
+                }
             case .media:
                 try convertMedia(source: input, format: format, destination: pending,
                                  options: options, progress: progress)

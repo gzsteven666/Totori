@@ -30,14 +30,7 @@ private actor RenderGate {
 final class ShelfThumbnailStore: @unchecked Sendable {
     static let shared = ShelfThumbnailStore()
 
-    private struct Key: Hashable {
-        let path: String
-        let stamp: String
-    }
-
-    private struct Box: @unchecked Sendable {
-        let image: CGImage?
-    }
+    private typealias Key = FileMetadataKey
 
     private let limit = 96
     private let gate = RenderGate(limit: 3)
@@ -46,16 +39,8 @@ final class ShelfThumbnailStore: @unchecked Sendable {
     private var order: [Key] = []
     private var inFlight: Set<Key> = []
 
-    /// 供调用方做迟到结果校验
-    func signature(for url: URL) -> String {
-        let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
-        let modified = values?.contentModificationDate?.timeIntervalSince1970 ?? 0
-        let size = values?.fileSize ?? 0
-        return "\(modified)-\(size)"
-    }
-
     func cached(_ url: URL) -> CGImage? {
-        let key = Key(path: url.path, stamp: signature(for: url))
+        let key = Key(url)
         lock.lock()
         defer { lock.unlock() }
         return cache[key]
@@ -68,14 +53,12 @@ final class ShelfThumbnailStore: @unchecked Sendable {
     }
 
     /// 返回生成时的签名；调用方必须与当前签名比对后再采用。
-    func load(_ url: URL, maxPixel: CGFloat) async -> (stamp: String, image: CGImage?)? {
+    func load(_ url: URL, maxPixel: CGFloat) async -> (stamp: FileMetadataKey, image: CGImage?)? {
         guard !Task.isCancelled else { return nil }
-        let stamp = signature(for: url)
-        let key = Key(path: url.path, stamp: stamp)
-
+        let key = Key(url)
         switch begin(key) {
         case .hit(let image):
-            return (stamp, image)
+            return (key, image)
         case .busy:
             return nil
         case .missed:
@@ -92,7 +75,7 @@ final class ShelfThumbnailStore: @unchecked Sendable {
         await gate.release()
         let usable = Task.isCancelled ? nil : rendered
         finish(key, image: usable)
-        return Task.isCancelled ? nil : (stamp, usable)
+        return Task.isCancelled ? nil : (key, usable)
     }
 
     private func begin(_ key: Key) -> Start {

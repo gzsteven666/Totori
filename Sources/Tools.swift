@@ -31,6 +31,22 @@ enum Feedback {
         CompletionPanel.shared.present(message: message, outputs: outputs, detail: detail, comparisons: comparisons)
     }
 
+    static func alert(_ text: String) {
+        let alert = NSAlert()
+        alert.messageText = text
+        alert.runModal()
+    }
+
+    static func save(_ source: URL, dismiss: () -> Void, write: () throws -> URL) {
+        do {
+            let output = try write()
+            dismiss()
+            success("已保存", outputs: [output], comparisons: [OutputComparison(source: source, output: output)])
+        } catch {
+            alert((error as? LocalizedError)?.errorDescription ?? "\(error)")
+        }
+    }
+
     static func failure(_ failures: [String]) {
         guard !failures.isEmpty else { return }
         let alert = NSAlert()
@@ -158,25 +174,13 @@ extension ToolRunner {
 enum ToolRunner {
     @MainActor
     static func run(urls: [URL], tool: ToolKind) {
-        // 裁剪需要交互，直接开编辑器
-        if tool == .trimMedia {
-            guard let first = urls.first else { return }
-            DispatchQueue.main.async { TrimEditor.shared.present(url: first) }
-            return
-        }
-        if tool == .redactImage {
-            guard let first = urls.first else { return }
-            DispatchQueue.main.async { RedactEditor.shared.present(url: first) }
-            return
-        }
-        if tool == .compressImage {
-            DispatchQueue.main.async { CompressionPanel.shared.present(urls: urls) }
-            return
-        }
-        if tool == .cropImage {
-            guard let first = urls.first else { return }
-            CropEditor.shared.present(url: first)
-            return
+        guard let first = urls.first else { return }
+        switch tool {
+        case .trimMedia: return DispatchQueue.main.async { TrimEditor.present(url: first) }
+        case .redactImage: return DispatchQueue.main.async { RedactEditor.present(url: first) }
+        case .compressImage: return DispatchQueue.main.async { CompressionPanel.present(urls: urls) }
+        case .cropImage: return CropEditor.present(url: first)
+        default: break
         }
 
         DispatchQueue.global(qos: .userInitiated).async {

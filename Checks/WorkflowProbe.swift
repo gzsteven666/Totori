@@ -4,12 +4,7 @@ import Foundation
 @MainActor
 enum WorkflowProbe {
     static func run() -> Int32 {
-        var passed = 0
-        var failed = 0
-        func expect(_ condition: Bool, _ label: String) {
-            if condition { passed += 1 } else { failed += 1 }
-            print("\(condition ? "PASS" : "FAIL") \(label)")
-        }
+        let expect = ProbeReport()
 
         let base = URL(fileURLWithPath: "/totori-workflow-probe", isDirectory: true)
         func file(_ name: String) -> InputFile {
@@ -153,7 +148,6 @@ enum WorkflowProbe {
                remainingNew.pendingInputCount == 1 && remainingNew.results.isEmpty,
                "移除旧结果只剩新输入时恢复首次开始语义")
 
-        print("RESULT \(passed) passed, \(failed) failed")
-        return failed == 0 ? 0 : 1
+        return expect.finish()
     }
 }

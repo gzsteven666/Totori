@@ -62,16 +62,40 @@ check("subtitle: full mapping forces every step", And(keep, k == i),
       i >= 0, k >= 0, k <= i, 4 * after == 4 * (i + 1))
 
 pro, failed, timeout = map(Bool, ("pro", "failed", "timeout"))
-retry = And(failed, Not(timeout), pro)
+hw = Bool("hardware_decoder")
+retry = And(failed, Not(timeout), Or(pro, hw))
 old_count = If(And(failed, Not(timeout), Not(pro), k > 0), 0, k)
 check("legacy retry preserves subtitles", old_count == k, k == 1, counterexample=True)
-# Hardware is the only retryable encoder. On retry it is replaced by software.
-next_pro = And(pro, Not(retry))
-check("retry: no second retry", Not(And(retry, next_pro)))
+# MKV hardware decode and ProRes hardware encoding are mutually exclusive.
+next_hw = And(hw, Not(retry))
+next_pro = And(pro, Not(And(retry, Not(hw))))
+check("retry: no remaining hardware choice", Implies(retry, Not(Or(next_hw, next_pro))), Not(And(pro, hw)))
+check("retry: combined hardware would need another fallback", Implies(retry, Not(Or(next_hw, next_pro))),
+      counterexample=True)
+check("retry: timeout is final", Not(retry), timeout)
+
+# The default movie path can preserve audio even if the video must be encoded.
+preset, movie, compatible, same, audio_ok, has_audio = map(
+    Bool, ("preset", "eligible_movie", "compatible_video", "same", "audio_ok", "has_audio"))
+eligible = And(movie, Not(preset), audio_ok)
+remux = And(eligible, Not(same), compatible)
+audio_copy = And(eligible, has_audio)
+check("movie: incompatible audio prevents copying", Not(Or(remux, audio_copy)), Not(audio_ok))
+check("movie: remux preserves present audio", audio_copy, remux, has_audio)
+check("movie: explicit quality disables copying", Not(Or(remux, audio_copy)), preset)
+check("movie: audio copy implies video copy", Implies(audio_copy, remux), same, counterexample=True)
+
+# Petal radius before rounding. At least one axis separates the two inflated rectangles.
+dx, dy, width_x, height_y, radius = Reals("dx dy width_x height_y radius")
+bounds = [dx > 0, dy > 0, width_x > 0, height_y > 0, radius >= low(width_x/dx, height_y/dy)]
+check("petals: axis separation", Or(dx * radius >= width_x, dy * radius >= height_y), *bounds)
+# If a projection is near zero Swift uses infinity for that axis.
+check("petals: vertical projection only", dy * radius >= height_y,
+      dy > 0, height_y > 0, radius >= height_y / dy)
 
 # Contiguous image groups. Each iteration writes offset exactly once (dispatch contract).
 base, width, total, x, y = Ints("base width total x y")
-group = [0 <= base, base < total, 1 <= width, width <= 4, width <= total - base]
+group = [0 <= base, base < total, 1 <= width, width <= 8, width <= total - base]
 stop = base + width
 check("batch: strictly less work", And(0 <= total - stop, total - stop < total - base), *group)
 check("batch: distinct ordered slots", And(base <= base + x, base + x < base + y, base + y < total),
@@ -114,3 +138,32 @@ before, after, lookup = Ints("before after lookup")
 check("old snapshot: replacement", Implies(after == lookup, before == lookup),
       before == 1, after == 2, counterexample=True)
 check("pre-conversion snapshot: replacement", Not(before == lookup), before != after, lookup == after)
+
+# Change counts are monotone and each replacement advances the count (no wrap).
+# A replacement while reading or between two reads need not preserve a selection.
+idle, begin, during, finish, displayed = Ints("idle begin during finish displayed")
+order = [idle < begin, begin <= during, during <= finish]
+check("drag: two reads always agree", displayed == during, *order, displayed >= finish,
+      counterexample=True)
+check("drag: stable read is the validated generation", And(during == begin, displayed > idle),
+      *order, begin == finish, displayed == during)
+
+# Division guard w <= min(remaining, 12 MP) / h. q,r encode Euclidean division.
+remaining, w, h, q, r = Ints("remaining w h q r")
+limit = low(remaining, 12_000_000)
+check("images: multiplication and subtraction stay in bounds",
+      And(w*h <= 12_000_000, remaining - w*h >= 0, remaining - w*h < remaining),
+      remaining <= 48_000_000, w > 0, h > 0, w <= q, q*h + r == limit, 0 <= r, r < h)
+
+# Hold path, size and mtime fixed. Model an atomic replacement with a different inode.
+old_inode, new_inode = Ints("old_inode new_inode")
+check("old thumbnail: equal size and date imply same inode", old_inode == new_inode,
+      old_inode != new_inode, counterexample=True)
+check("thumbnail: changed inode invalidates key", Not(And(before == after, old_inode == new_inode)),
+      old_inode != new_inode)
+
+# Cleanup deletes all outputs in the selected directory. Assume unique, disjoint batch roots.
+owner, other, entry = Ints("owner other entry")
+check("global cleanup protects another batch", entry != owner,
+      entry == other, owner == other, counterexample=True)
+check("private cleanup protects another batch", entry != owner, entry == other, owner != other)

@@ -11,7 +11,7 @@ enum ConversionService {
     private static let imageQueue = DispatchQueue(label: "totori.conversion-service.image", qos: .userInitiated)
     private static let mediaQueue = DispatchQueue(label: "totori.conversion-service.media", qos: .userInitiated)
     /// 文档队列也用于整批文档的预转换，保证同一时刻只有一个 LibreOffice 在工作。
-    static let queue = DispatchQueue(label: "totori.conversion-service.document", qos: .userInitiated)
+    private static let queue = DispatchQueue(label: "totori.conversion-service.document", qos: .userInitiated)
 
     private static func queue(for source: URL) -> DispatchQueue {
         switch FormatCatalog.kind(of: source) {
@@ -41,29 +41,49 @@ enum ConversionService {
         guard urls.count > 1, format.kind == .image,
               ["jpg","png","tiff","bmp","heic"].contains(format.ext) else { return 1 }
         var stems = Set<String>()
-        let limit = min(4, max(1, ProcessInfo.processInfo.activeProcessorCount / 2))
+        // 总像素预算沿用原四张 1200 万像素上限。小图可使用更多核心。
+        var remaining = 48_000_000
+        let limit = min(8, max(1, ProcessInfo.processInfo.activeProcessorCount - 2))
         for (i, url) in urls.prefix(limit).enumerated() {
             guard !cancellation.isCancelled, ["jpg","jpeg","png","heic"].contains(url.pathExtension.lowercased()),
                   stems.insert(url.deletingPathExtension().lastPathComponent.lowercased()).inserted,
                   let source = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetCount(source) == 1,
                   let p = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
                   let w = p[kCGImagePropertyPixelWidth] as? Int, let h = p[kCGImagePropertyPixelHeight] as? Int,
-                  w > 0, h > 0, w <= 12_000_000 / h else { return max(1, i) }
+                  w > 0, h > 0, w <= min(remaining, 12_000_000) / h else { return max(1, i) }
+            remaining -= w * h
         }
         return min(limit, urls.count)
+    }
+
+    /// 图片和 PDF 页面共用同一套同步分组执行机制，调用方限定组宽。
+    static func orderedMap<T>(_ count: Int, _ work: (Int) -> T) -> [T] {
+        if count == 1 { return [work(0)] }
+        let lock = NSLock()
+        var slots = Array<T?>(repeating: nil, count: count)
+        DispatchQueue.concurrentPerform(iterations: count) { i in
+            let result = work(i)
+            lock.lock()
+            slots[i] = result
+            lock.unlock()
+        }
+        return slots.map { $0! }
     }
 
     /// 调用者在后台队列执行。单组内并行编码，组间按顺序回报，取消后保留已发布的文件。
     @discardableResult
     static func batch(_ urls: [URL], format: OutputFormat, options: CompressionOptions,
                       cancellation: ConversionCancellation, strip: Bool = false, compress: Bool = false,
+                      onPrepared: (DocumentPrefetch?) -> Void = { _ in },
                       directory: @escaping (Int) -> URL? = { _ in nil },
                       start: (Range<Int>) -> Void = { _ in },
                       progress: @escaping (Int, Double, Double) -> Void = { _,_,_ in },
                       finish: (Int, [ConversionResult]) -> Void = { _,_ in }) -> [ConversionResult] {
-        let documents = format.kind == .document && !compress
-        if documents { prefetchDocuments(sources: urls, format: format, options: options, cancellation: cancellation) }
-        defer { if documents { clearPrefetchedDocuments() } }
+        let documents = format.kind == .document && !compress ? queue.sync {
+            DocumentPrefetch(sources: urls, format: format, options: options, cancellation: cancellation)
+        } : nil
+        defer { withExtendedLifetime(documents) {} }
+        onPrepared(documents)
         var results: [ConversionResult] = []
         while results.count < urls.count {
             let base = results.count
@@ -78,9 +98,8 @@ enum ConversionService {
             start(range)
             let lock = NSLock()
             var fractions = Array(repeating: 0.0, count: range.count)
-            var items = Array<ConversionResult?>(repeating: nil, count: width)
-            queue(for: urls[base]).sync {
-                DispatchQueue.concurrentPerform(iterations: range.count) { offset in
+            let completed = queue(for: urls[base]).sync {
+                orderedMap(width) { offset in
                     let index = base + offset
                     let url = urls[index]
                     var item = ConversionResult(source: url)
@@ -90,7 +109,7 @@ enum ConversionService {
                         if compress && before == nil { throw ConversionError.failed("读不到文件大小：\(url.lastPathComponent)") }
                         let output = try Engine.convert(source: url, format: format,
                             to: directory(index) ?? url.deletingLastPathComponent(), stripMetadata: strip,
-                            options: options, cancellation: cancellation) { value in
+                            options: options, cancellation: cancellation, preparedDocument: documents?.take(url)) { value in
                             lock.lock()
                             defer { lock.unlock() }
                             fractions[offset] = max(fractions[offset], min(1, value))
@@ -107,12 +126,9 @@ enum ConversionService {
                         if !item.keptOriginal { item.output = output }
                     } catch is CancellationError { item.cancelled = true }
                     catch { item.error = error.localizedDescription }
-                    lock.lock()
-                    items[offset] = item
-                    lock.unlock()
+                    return item
                 }
             }
-            let completed = items.map { $0! }  // concurrentPerform 返回时每个槽位均已写入
             finish(range.upperBound, completed)
             results += completed
         }

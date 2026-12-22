@@ -5,8 +5,12 @@ import SwiftUI
 
 @MainActor
 final class FanController {
-    static func acceptsDrag(idle: Int, current: Int, urls: @autoclosure () -> [URL]) -> Bool {
-        idle != current && !urls().isEmpty
+    /// 验证和展示使用同一份快照。读取中粘贴板若变化，等下一次轮询。
+    static func dragSelection(idle: Int, changeCount: () -> Int, read: () -> [URL]) -> [URL]? {
+        let current = changeCount()
+        guard current != idle else { return nil }
+        let urls = read()
+        return !urls.isEmpty && changeCount() == current ? urls : nil
     }
 
     static let shared = FanController()
@@ -27,7 +31,6 @@ final class FanController {
     private var cachedURLs: [URL] = []
     /// 一次呼出期间固定格式及顺序；包括切轮与重新进入拖放区域。
     private var favoriteSnapshot: [FileKind: [OutputFormat]] = [:]
-    private var sawButtonDown = false
     private var visibleSince: Date?
     private var wheelCenter: NSPoint?
     private var hostView: NSView?
@@ -46,14 +49,11 @@ final class FanController {
     // 自检用
     var debugVisible: Bool { wheelVisible }
     var debugMode: FanMode { activeMode }
-    var debugItems: Int { model.items.count }
     /// 模拟一次成功拖放（performDragOperation 里会置位），用于回归测试
     func debugMarkDropped() { dropHandled = true }
-    var debugSuppressedUntilMouseUp: Bool { suppressUntilMouseUp }
     var debugAnimationKeys: [String] { panel?.contentView?.layer?.animationKeys() ?? [] }
     var debugLayer: CALayer? { panel?.contentView?.layer }
     var debugWheelCenter: NSPoint? { wheelCenter }
-    var debugCenterSnapshot: NSPoint? { wheelCenter }
     var debugApplyCount = 0
     private(set) var debugMoreRequests = 0
     func debugPopulate(_ urls: [URL]) { populate(urls: urls) }
@@ -99,7 +99,7 @@ final class FanController {
             suppressUntilMouseUp = false
         }
 
-        let wheel = mode(for: modifiers)
+        let wheel = KeyMap.resolvedMode(for: modifiers)
 
         // 滚轮已展开：跟手高亮、松手收起、换键切轮
         if wheelVisible {
@@ -140,35 +140,27 @@ final class FanController {
         // 没有「按键 + 按下鼠标」就重置锚点
         guard buttonDown, let wheel else {
             dragAnchor = nil
-            sawButtonDown = buttonDown
             return
         }
 
-        if dragAnchor == nil {
+        guard let anchor = dragAnchor else {
             dragAnchor = point
             return
         }
 
-        guard let anchor = dragAnchor else { return }
         guard hypot(point.x - anchor.x, point.y - anchor.y) > 6 else { return }
         // 只有「按下鼠标之后确实开始了新的文件拖动」才呼出：
         // 拖放粘贴板在拖动结束后不会清空，会一直留着上一次拖动的文件；
         // 如果只看「修饰键 + 按住鼠标 + 移动」，在 Excel 里按 ⌘ 拖选多列这类普通操作也会弹出花瓣，
         // 松手时还会对残留的旧文件执行落点上的动作（例如打包 ZIP）。
         // 条件不满足时保持锚点，之后每次移动都会再检查一次，所以拖动稍后才开始也能呼出。
-        guard Self.acceptsDrag(idle: idleDragChangeCount, current: NSPasteboard(name: .drag).changeCount, urls: dragURLs()) else { return }
-        present(mode: wheel, at: anchor)
+        guard let urls = Self.dragSelection(idle: idleDragChangeCount,
+                                            changeCount: { NSPasteboard(name: .drag).changeCount },
+                                            read: dragURLs) else { return }
+        present(mode: wheel, urls: urls, at: anchor, menu: false)
     }
 
-    /// 自检用：以菜单呈现模式打开（不依赖访达选中）
-    func debugPresentMenuMode(urls: [URL]) {
-        presentMenu(urls: urls, mode: .convert)
-    }
-
-    var debugWheelVisible: Bool { wheelVisible }
-
-    /// 自检用：模拟在菜单模式下点某一瓣
-    func debugClick(at index: Int) {
+    func selectMenuItem(at index: Int) {
         guard wheelVisible, menuPresentation, !dropHandled,
               model.items.indices.contains(index) else { return }
         dropHandled = true
@@ -185,9 +177,7 @@ final class FanController {
         activeMode = .convert
         let list = items(for: .convert, urls: urls)
         guard !list.isEmpty else { return }
-        let panel = self.panel ?? makePanel()
-        self.panel = panel
-        model.configure(mode: .convert, items: list, fileCount: urls.count)
+        let panel = configurePanel(mode: .convert, items: list)
         model.appeared = true
         model.bloom = 1
         position(panel, at: NSEvent.mouseLocation)
@@ -225,10 +215,6 @@ final class FanController {
         }
     }
 
-    private func mode(for modifiers: FanModifiers) -> FanMode? {
-        KeyMap.resolvedMode(for: modifiers)
-    }
-
     // MARK: 文件
 
     private func dragURLs() -> [URL] {
@@ -258,22 +244,8 @@ final class FanController {
             let kind = urls.first.map { FormatCatalog.kind(of: $0) } ?? .unknown
             let ext = urls.first?.pathExtension.lowercased() ?? ""
             return ToolKind.allCases
-                .filter { tool in
-                    switch tool {
-                    case .cropImage, .redactImage, .compressImage, .rotateRight, .resizeSmall, .stripMetadata, .qrText:
-                        return kind == .image
-                    case .toPDF:
-                        return kind == .image || kind == .document
-                    case .splitPDF:
-                        return ext == "pdf"
-                    case .mergePDF:
-                        return !urls.isEmpty && urls.allSatisfy { $0.pathExtension.lowercased() == "pdf" }
-                    case .trimMedia:
-                        return kind == .media
-                    case .zipArchive:
-                        return true
-                    }
-                }
+                .filter { $0.supports(kind: kind, firstExtension: ext,
+                                      canMerge: !urls.isEmpty && urls.allSatisfy { $0.pathExtension.lowercased() == "pdf" }) }
                 .map { .tool($0) }
         case .actions:
             return ActionKind.allCases.map { .action($0) }
@@ -282,28 +254,35 @@ final class FanController {
 
     // MARK: 显示
 
-    private func present(mode: FanMode, at anchor: NSPoint) {
-        guard !wheelVisible else { return }
-
-        menuPresentation = false
-        dropHandled = false
-        cachedURLs = dragURLs()
+    private func present(mode: FanMode, urls: [URL], at anchor: NSPoint, menu: Bool) {
         favoriteSnapshot.removeAll()
-        let list = items(for: mode, urls: cachedURLs)
+        let list = items(for: mode, urls: urls)
+        // 拖入期间文件列表可能稍后才由 populate 补齐，菜单没有第二次机会。
+        guard !menu || !list.isEmpty else { return }
+        menuPresentation = menu
+        if menu { keyboardPointer = nil }
+        dropHandled = false
+        cachedURLs = urls
         activeMode = mode
-
-        let panel = self.panel ?? makePanel()
-        self.panel = panel
-
-        model.configure(mode: mode, items: list, fileCount: cachedURLs.count)
-        model.loadImpactSources(cachedURLs)
-        if let first = cachedURLs.first {
-            model.fileIcon = NSWorkspace.shared.icon(forFile: first.path)
-            model.fileLabel = first.pathExtension.uppercased()
-        }
+        let panel = configurePanel(mode: mode, items: list)
+        model.loadImpactSources(urls)
+        updateFileIcon()
         wheelCenter = anchor
         position(panel, at: anchor)
+        showAnimated(panel)
+        if !menu {
+            DiagLog.write("present mode=\(mode) files=\(urls.count) items=\(list.count) at=(\(Int(anchor.x)),\(Int(anchor.y)))")
+        }
+    }
 
+    private func configurePanel(mode: FanMode, items: [FanItem]) -> FanPanel {
+        let panel = self.panel ?? makePanel()
+        self.panel = panel
+        model.configure(mode: mode, items: items, fileCount: cachedURLs.count)
+        return panel
+    }
+
+    private func showAnimated(_ panel: FanPanel) {
         // 先以全透明出现，强制提交一帧（此时 content 还是 appeared=false 的初始态），
         // 下一帧再播 spring + 淡入。否则 SwiftUI 会把两次状态合并，直接呈现终态。
         raiseAboveDrag(panel)
@@ -313,8 +292,13 @@ final class FanController {
         visibleSince = Date()
         // 下一轮再挂动画：窗口还没上屏时挂上去，CA 会把动画丢掉
         DispatchQueue.main.async { [weak self] in self?.animateEntrance() }
+    }
 
-        DiagLog.write("present mode=\(mode) files=\(cachedURLs.count) items=\(list.count) at=(\(Int(anchor.x)),\(Int(anchor.y)))")
+    private func updateFileIcon() {
+        if let first = cachedURLs.first {
+            model.fileIcon = NSWorkspace.shared.icon(forFile: first.path)
+            model.fileLabel = first.pathExtension.uppercased()
+        }
     }
 
     private func refresh(mode: FanMode) {
@@ -326,10 +310,7 @@ final class FanController {
         if let panel {
             position(panel, at: wheelCenter ?? NSPoint(x: panel.frame.midX, y: panel.frame.midY))
         }
-        if let first = cachedURLs.first {
-            model.fileIcon = NSWorkspace.shared.icon(forFile: first.path)
-            model.fileLabel = first.pathExtension.uppercased()
-        }
+        updateFileIcon()
         DispatchQueue.main.async { [weak self] in self?.model.playEntrance() }
     }
 
@@ -443,13 +424,8 @@ final class FanController {
         }
         host.onExit = { [weak self] in self?.model.highlighted = nil }
         host.onClickPoint = { [weak self] point in
-            guard let self, self.wheelVisible, self.menuPresentation else { return }
-            let index = self.model.petalIndex(at: point)
-            guard let index, self.model.items.indices.contains(index) else { return }
-            guard !self.dropHandled else { return }
-            self.dropHandled = true
-            self.apply(self.model.items[index], urls: self.cachedURLs)
-            self.hide()
+            guard let self, let index = self.model.petalIndex(at: point) else { return }
+            self.selectMenuItem(at: index)
         }
         host.onDragEnterFiles = { [weak self] urls in self?.populate(urls: urls) }
         host.onDropFiles = { [weak self] urls, point in
@@ -496,7 +472,6 @@ final class FanController {
         wheelCenter = nil
         dropHandled = false
         dragAnchor = nil
-        sawButtonDown = false
         visibleSince = nil
         favoriteSnapshot.removeAll()
         model.highlighted = nil
@@ -546,38 +521,11 @@ final class FanController {
             alert.runModal()
             return
         }
-        presentMenu(urls: urls, mode: mode)
+        showMenu(mode: mode, urls: urls)
     }
 
     func showMenu(mode: FanMode, urls: [URL]) {
-        presentMenu(urls: urls, mode: mode)
-    }
-
-    private func presentMenu(urls: [URL], mode: FanMode) {
-        favoriteSnapshot.removeAll()
-        let list = items(for: mode, urls: urls)
-        guard !list.isEmpty else { return }
-        cachedURLs = urls
-        activeMode = mode
-        menuPresentation = true
-        keyboardPointer = nil
-        dropHandled = false
-        let panel = self.panel ?? makePanel()
-        self.panel = panel
-        model.configure(mode: mode, items: list, fileCount: urls.count)
-        model.loadImpactSources(urls)
-        if let first = urls.first {
-            model.fileIcon = NSWorkspace.shared.icon(forFile: first.path)
-            model.fileLabel = first.pathExtension.uppercased()
-        }
-        wheelCenter = NSEvent.mouseLocation
-        position(panel, at: NSEvent.mouseLocation)
-        raiseAboveDrag(panel)
-        panel.orderFrontRegardless()
-        panel.displayIfNeeded()
-        wheelVisible = true
-        visibleSince = Date()
-        DispatchQueue.main.async { [weak self] in self?.animateEntrance() }
+        present(mode: mode, urls: urls, at: NSEvent.mouseLocation, menu: true)
     }
 
     func presentForProbe(urls: [URL], mode: FanMode) {
@@ -585,17 +533,9 @@ final class FanController {
         favoriteSnapshot.removeAll()
         activeMode = mode
         let list = items(for: mode, urls: urls)
-        let panel = self.panel ?? makePanel()
-        self.panel = panel
-        model.configure(mode: mode, items: list, fileCount: urls.count)
+        let panel = configurePanel(mode: mode, items: list)
         position(panel, at: NSPoint(x: 600, y: 400))
-        raiseAboveDrag(panel)
-        panel.orderFrontRegardless()
-        panel.displayIfNeeded()
-        wheelVisible = true
-        visibleSince = Date()
-        // 下一轮再挂动画：窗口还没上屏时挂上去，CA 会把动画丢掉
-        DispatchQueue.main.async { [weak self] in self?.animateEntrance() }
+        showAnimated(panel)
     }
 
     /// 自检用：把面板内容截成 PNG（不需要屏幕录制权限）
@@ -625,9 +565,7 @@ final class FanController {
         activeMode = mode
         let list = items(for: mode, urls: urls)
         guard !list.isEmpty else { return }
-        let panel = self.panel ?? makePanel()
-        self.panel = panel
-        model.configure(mode: mode, items: list, fileCount: urls.count)
+        let panel = configurePanel(mode: mode, items: list)
         model.appeared = true
         position(panel, at: NSEvent.mouseLocation)
         raiseAboveDrag(panel)

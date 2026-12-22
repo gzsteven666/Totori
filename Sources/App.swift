@@ -65,11 +65,11 @@ struct TotoriApp: App {
             }
             // 标准设置命令：⌘, 在任何前台状态都能打开
             CommandGroup(replacing: .appSettings) {
-                Button("设置…") { SettingsWindow.shared.present() }
+                Button("设置…") { SettingsWindow.present() }
                     .keyboardShortcut(",", modifiers: .command)
             }
             CommandGroup(after: .sidebar) {
-                Button("最近任务…") { RecentTasksWindow.shared.present() }
+                Button("最近任务…") { RecentTasksWindow.present() }
                 Button("文件浮窗") { FileShelf.shared.toggle() }
             }
             CommandMenu("文件工具") {
@@ -95,15 +95,8 @@ struct TotoriApp: App {
 
     private func supports(_ tool: ToolKind) -> Bool {
         guard !model.isConverting, let first = model.files.first else { return false }
-        switch tool {
-        case .cropImage, .redactImage, .compressImage, .rotateRight, .resizeSmall, .stripMetadata, .qrText:
-            return first.kind == .image
-        case .trimMedia: return first.kind == .media
-        case .mergePDF: return model.files.count > 1 && model.files.allSatisfy { $0.url.pathExtension.lowercased() == "pdf" }
-        case .splitPDF: return first.url.pathExtension.lowercased() == "pdf"
-        case .toPDF: return first.kind == .image || first.kind == .document
-        case .zipArchive: return true
-        }
+        return tool.supports(kind: first.kind, firstExtension: first.url.pathExtension.lowercased(),
+                             canMerge: model.files.count > 1 && model.files.allSatisfy { $0.url.pathExtension.lowercased() == "pdf" })
     }
 
     private func showWheel(_ mode: FanMode) {
@@ -172,9 +165,9 @@ struct MenuBarContent: View {
 
         Text("文件转换在本机完成")
 
-        Button("最近任务…") { RecentTasksWindow.shared.present() }
+        Button("最近任务…") { RecentTasksWindow.present() }
         Button("文件浮窗") { FileShelf.shared.toggle() }
-        Button("设置…") { SettingsWindow.shared.present() }
+        Button("设置…") { SettingsWindow.present() }
             .keyboardShortcut(",", modifiers: .command)
 
         Menu("拖拽快捷键") {

@@ -13,9 +13,7 @@ enum TaskConversionQuality: String, CaseIterable, Identifiable {
     /// 普通转换只改变编码质量，保留源图片尺寸；批次创建后由 BatchPlan 固定这些值。
     var options: CompressionOptions {
         guard let preset = CompressionPreset(rawValue: rawValue) else { return .fromDefaults() }
-        var options = CompressionOptions.make(preset)
-        options.maxSide = nil
-        return options
+        return CompressionOptions(preset: preset)
     }
 }
 

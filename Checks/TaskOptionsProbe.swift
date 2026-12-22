@@ -13,11 +13,7 @@ enum TaskOptionsProbe {
     }
 
     private static func execute() async -> Int32 {
-        var passed = 0, failed = 0
-        func expect(_ condition: Bool, _ label: String) {
-            if condition { passed += 1 } else { failed += 1 }
-            print("\(condition ? "PASS" : "FAIL") \(label)")
-        }
+        let expect = ProbeReport()
         let fm = FileManager.default
         let root = ProbeFixtures.work.appendingPathComponent("task-probe-\(getpid())", isDirectory: true)
         let fixture = ProbeFixtures.inputs.appendingPathComponent("01-旅行照片-家庭合影-精选修订版.png")
@@ -120,11 +116,9 @@ enum TaskOptionsProbe {
             expect(UserDefaults.standard.string(forKey: "totori.convertQuality") == previous, "本次质量没有改写全局默认")
             expect(try urls.allSatisfy { try Data(contentsOf: $0) == bytes }, "所有测试原件内容保留")
         } catch {
-            failed += 1
-            print("FAIL exception: \(error)")
+            expect(false, "exception: \(error)")
         }
-        print("RESULT \(passed) passed, \(failed) failed")
-        return failed == 0 ? 0 : 1
+        return expect.finish()
     }
 
     /// 运行真实异步模型并限制等待时间；超时取消，避免留下持续任务。

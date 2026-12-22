@@ -59,9 +59,10 @@ struct FileMetadataSnapshot: Sendable {
     }
 }
 
-private struct FileMetadataKey: Hashable, Sendable {
+struct FileMetadataKey: Hashable, Sendable {
     let path: String
     let targetPath: String
+    let inode: UInt64?
     let byteCount: Int64?
     let modified: Date?
     let created: Date?
@@ -72,6 +73,7 @@ private struct FileMetadataKey: Hashable, Sendable {
         path = url.standardizedFileURL.path
         targetPath = url.standardizedFileURL.resolvingSymlinksInPath().path
         let attributes = try? FileManager.default.attributesOfItem(atPath: targetPath)
+        inode = (attributes?[.systemFileNumber] as? NSNumber)?.uint64Value
         let directory = attributes?[.type] as? FileAttributeType == .typeDirectory
         isDirectory = directory
         byteCount = directory ? nil : (attributes?[.size] as? NSNumber)?.int64Value
@@ -106,9 +108,7 @@ private actor FileMetadataCache {
 }
 
 enum FileMetadataReader {
-    private static let audioExtensions: Set<String> = [
-        "mp3", "m4a", "m4b", "aac", "flac", "wav", "aiff", "aif", "aifc", "alac", "ogg", "opus", "wma", "caf", "amr", "ape", "mka"
-    ]
+    private static let audioExtensions = FormatCatalog.audioExts.union(["alac"])
 
     /// 文件属性、ImageIO/PDF 与 ffprobe 都在后台任务中执行，调用方可直接从主线程 await。
     /// 每次读取先检查大小与修改时间，文件原地覆盖后不会命中旧缓存。
@@ -151,10 +151,9 @@ enum FileMetadataReader {
             value.isImage = true
             let options = [kCGImageSourceShouldCache: false] as CFDictionary
             if let image = CGImageSourceCreateWithURL(url as CFURL, options) {
-                if let properties = CGImageSourceCopyPropertiesAtIndex(image, 0, options) as? [CFString: Any] {
-                    value.hasAlpha = (properties[kCGImagePropertyHasAlpha] as? NSNumber)?.boolValue
-                }
-                if let properties = CGImageSourceCopyPropertiesAtIndex(image, 0, options) as? [CFString: Any],
+                let properties = CGImageSourceCopyPropertiesAtIndex(image, 0, options) as? [CFString: Any]
+                value.hasAlpha = (properties?[kCGImagePropertyHasAlpha] as? NSNumber)?.boolValue
+                if let properties,
                    let width = positiveInt(properties[kCGImagePropertyPixelWidth]),
                    let height = positiveInt(properties[kCGImagePropertyPixelHeight]) {
                     let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
@@ -219,38 +218,18 @@ enum FileMetadataReader {
 
     /// 仅询问容器/流头信息，不读取所有帧、不解压内容。
     private static func applyProbe(_ url: URL, to value: inout FileMetadataSnapshot, audioOnly: Bool) {
-        guard let executable = Shell.which("ffprobe"), !Task.isCancelled,
-              let result = try? Shell.run(executable, ["-v", "error", "-show_entries",
-                  "format=duration:stream=codec_type,width,height,duration:stream_tags=rotate:stream_side_data=rotation:stream_disposition=attached_pic",
-                  "-of", "json", url.path], captureOutput: true, timeout: 5), result.status == 0,
-              let data = result.stdout.data(using: .utf8),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-        func number(_ raw: Any?) -> Double? {
-            if let n = raw as? NSNumber { return n.doubleValue }
-            return (raw as? String).flatMap(Double.init)
-        }
-        let streams = json["streams"] as? [[String: Any]] ?? []
-        if value.duration == nil {
-            let format = json["format"] as? [String: Any]
-            value.duration = validDuration(number(format?["duration"])) ??
-                streams.compactMap { validDuration(number($0["duration"])) }.max()
-        }
-        if !audioOnly, let video = streams.first(where: {
-            $0["codec_type"] as? String == "video" &&
-                (($0["disposition"] as? [String: Any])?["attached_pic"] as? NSNumber)?.boolValue != true
-        }) {
+        guard !Task.isCancelled, let probe = try? Engine.probeMedia(url, timeout: 5) else { return }
+        if value.duration == nil { value.duration = validDuration(probe.duration) ?? probe.streamDuration }
+        if !audioOnly, probe.videoCodec != nil {
             value.isVideo = true
             value.isAudio = false
-            if value.pixelWidth == nil,
-               let width = positiveInt(video["width"]), let height = positiveInt(video["height"]) {
-                let tags = video["tags"] as? [String: Any]
-                let sideData = video["side_data_list"] as? [[String: Any]] ?? []
-                let rotation = sideData.compactMap { number($0["rotation"]) }.first ?? number(tags?["rotate"]) ?? 0
+            if value.pixelWidth == nil, let width = positiveInt(probe.width), let height = positiveInt(probe.height) {
+                let rotation = probe.rotation
                 let angle = rotation.isFinite ? rotation.truncatingRemainder(dividingBy: 360) * .pi / 180 : 0
                 value.pixelWidth = Int((abs(Double(width) * cos(angle)) + abs(Double(height) * sin(angle))).rounded())
                 value.pixelHeight = Int((abs(Double(width) * sin(angle)) + abs(Double(height) * cos(angle))).rounded())
             }
-        } else if streams.contains(where: { $0["codec_type"] as? String == "audio" }) {
+        } else if !probe.audio.isEmpty {
             value.isAudio = true
         }
     }

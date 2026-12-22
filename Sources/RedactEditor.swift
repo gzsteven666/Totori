@@ -1,46 +1,19 @@
 import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
-import ImageIO
 
 /// 涂黑 / 打码：拖出方框，覆盖成纯色。对应原版 Annotate Photo 的涂黑部分：
 ///  "Draw a rectangle over the area to hide."
 @MainActor
-final class RedactEditor {
-    static let shared = RedactEditor()
+enum RedactEditor {
+    private static let panel = PanelKit()
 
-    private var panel: NSPanel?
-
-    func present(url: URL) {
-        guard let image = NSImage(contentsOf: url) else {
-            let alert = NSAlert()
-            alert.messageText = "读不到这张图片"
-            alert.runModal()
-            return
-        }
-
+    static func present(url: URL) {
+        guard let image = NSImage(contentsOf: url) else { return Feedback.alert("读不到这张图片") }
         let model = RedactModel(url: url, image: image)
-        let content = RedactEditorView(
-            model: model,
-            onSave: { [weak self] in self?.save(model) },
-            onCancel: { [weak self] in self?.panel?.orderOut(nil) }
-        )
-        panel?.orderOut(nil)
-        let panel = PanelKit.make(title: "涂黑", size: NSSize(width: 780, height: 600), content: content)
-        self.panel = panel
-        PanelKit.present(panel)
-    }
-
-    private func save(_ model: RedactModel) {
-        do {
-            let output = try model.render()
-            panel?.orderOut(nil)
-            Feedback.success("已保存", outputs: [output], comparisons: [OutputComparison(source: model.url, output: output)])
-        } catch {
-            let alert = NSAlert()
-            alert.messageText = (error as? LocalizedError)?.errorDescription ?? "\(error)"
-            alert.runModal()
-        }
+        let content = RedactEditorView(model: model, onSave: {
+            Feedback.save(url, dismiss: panel.hide, write: model.render)
+        }, onCancel: panel.hide)
+        panel.show("涂黑", width: 780, height: 600, content: content)
     }
 }
 
@@ -128,9 +101,6 @@ struct RedactEditorView: View {
     var onCancel: () -> Void
 
     @State private var dragStart: CGPoint?
-
-    @AppStorage("totori.theme") private var themeRaw: String = FanTheme.forest.rawValue
-    private var theme: FanTheme { FanTheme(rawValue: themeRaw) ?? .forest }
 
     var body: some View {
         VStack(spacing: 10) {

@@ -6,12 +6,7 @@ import ImageIO
 enum RecentTasksProbe {
     static func run() -> Int32 {
         _ = NSApplication.shared
-        var failures = 0
-        var passed = 0
-        func expect(_ condition: Bool, _ label: String) {
-            if condition { passed += 1 } else { failures += 1 }
-            print("\(condition ? "PASS" : "FAIL") \(label)")
-        }
+        let expect = ProbeReport()
         /// 主线程让出运行循环，直到后台任务收尾；超时视为失败，不无限等待。
         func wait(_ condition: () -> Bool) -> Bool {
             let deadline = Date().addingTimeInterval(20)
@@ -123,7 +118,6 @@ enum RecentTasksProbe {
         } catch {
             expect(false, "夹具或转换错误：\(error.localizedDescription)")
         }
-        print("RESULT \(passed) passed, \(failures) failed")
-        return failures == 0 ? 0 : 1
+        return expect.finish()
     }
 }

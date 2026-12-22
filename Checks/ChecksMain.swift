@@ -2,10 +2,39 @@ import AppKit
 import SwiftUI
 import ImageIO
 
+/// 所有同步、异步探针按实例计数，保留原有的两种输出格式。
+final class ProbeReport {
+    private let title: String?
+    private(set) var passed = 0
+    private(set) var failed = 0
+    var status: Int32 { failed == 0 ? 0 : 1 }
+
+    init(title: String? = nil) { self.title = title }
+
+    func callAsFunction(_ ok: Bool, _ label: String) {
+        if ok { passed += 1 } else { failed += 1 }
+        let mark = title == nil ? (ok ? "PASS" : "FAIL") : (ok ? "  ✓" : "  ✕")
+        print("\(mark) \(label)")
+    }
+
+    func finish() -> Int32 {
+        if let title {
+            print(failed == 0 ? "结果：\(title) OK ✅" : "结果：\(failed) 项失败 ❌")
+        } else {
+            print("RESULT \(passed) passed, \(failed) failed")
+        }
+        return status
+    }
+}
+
 /// 验收探针和开发期渲染入口（`--probe-*`、`--dump-*`、`--render-fan`、`--show-fan`、`--simulate-drag`）。
 /// 只在带 `TOTORI_CHECKS` 的构建里编译；正式包里没有这些代码。
 /// 构建方式见 README：`TOTORI_CHECKS=1 ./build.sh`。
 func runChecksIfRequested() {
+    func probe(_ flag: String, _ run: @MainActor () -> Int32) {
+        if CommandLine.arguments.contains(flag) { exit(MainActor.assumeIsolated { run() }) }
+    }
+
     if CommandLine.arguments.dropFirst().first == "--bench-batch" {
         MainActor.assumeIsolated { BatchBench.run(Array(CommandLine.arguments.dropFirst(2))) }
     }
@@ -90,18 +119,12 @@ func runChecksIfRequested() {
         let urls = CommandLine.arguments.dropFirst(i + 2).map { URL(fileURLWithPath: $0) }
         let format = FormatCatalog.documents.first { $0.ext == "png" }!
         let start = DispatchTime.now().uptimeNanoseconds
-        do {
-            defer { ConversionService.clearPrefetchedDocuments() }
-            ConversionService.prefetchDocuments(sources: urls, format: format, options: .none)
-            for url in urls {
-                _ = try ConversionService.convert(source: url, format: format, to: directory) { _ in }
-            }
-            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
-            print("hits=\(DocumentPrefetch.hits)（\(String(format: "%.6f", elapsed)) 秒）")
-        } catch {
-            print(error.localizedDescription)
-            exit(1)
-        }
+        var batch: DocumentPrefetch?
+        let results = ConversionService.batch(urls, format: format, options: .none, cancellation: ConversionCancellation(),
+                                              onPrepared: { batch = $0 }, directory: { _ in directory })
+        guard results.allSatisfy(\.ok) else { print(results.compactMap(\.error)); exit(1) }
+        let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
+        print("hits=\(batch?.hits ?? 0)（\(String(format: "%.6f", elapsed)) 秒）")
         exit(0)
     }
 
@@ -132,14 +155,8 @@ func runChecksIfRequested() {
         }
     }
 
-    if CommandLine.arguments.contains("--bench-fan") {
-        exit(MainActor.assumeIsolated { FanFrameBench.run() })
-    }
-
-    if CommandLine.arguments.contains("--probe-menu-mode") {
-        exit(MainActor.assumeIsolated { MenuModeProbe.run() })
-    }
-
+    probe("--bench-fan", FanFrameBench.run)
+    probe("--probe-menu-mode", MenuModeProbe.run)
     if CommandLine.arguments.contains("--probe-comparison-batch") {
         var result: Int32?
         Task { @MainActor in result = await ComparisonBatchProbe.run() }
@@ -147,58 +164,19 @@ func runChecksIfRequested() {
         exit(result!)
     }
 
-    if CommandLine.arguments.contains("--probe-recent-tasks") {
-        exit(MainActor.assumeIsolated { RecentTasksProbe.run() })
-    }
-
-    if CommandLine.arguments.contains("--probe-favorite-preview") {
-        exit(MainActor.assumeIsolated { FavoritePreviewProbe.run() })
-    }
-
-    if CommandLine.arguments.contains("--probe-conversion-impact") {
-        exit(MainActor.assumeIsolated { ConversionImpactProbe.run() })
-    }
-
-    if CommandLine.arguments.contains("--probe-favorites") {
-        exit(MainActor.assumeIsolated { FavoriteFormatsProbe.run() })
-    }
-
-    if CommandLine.arguments.contains("--probe-shelf-enhancements") {
-        exit(MainActor.assumeIsolated { ShelfEnhancementProbe.run() })
-    }
-
-    if CommandLine.arguments.contains("--probe-output-summary") {
-        exit(MainActor.assumeIsolated { OutputSummaryProbe.run() })
-    }
-
-    if CommandLine.arguments.contains("--probe-task-options") {
-        exit(MainActor.assumeIsolated { TaskOptionsProbe.run() })
-    }
-
-    if CommandLine.arguments.contains("--probe-fan-safety") {
-        exit(MainActor.assumeIsolated { FanSafetyProbe.run() })
-    }
-
-    if CommandLine.arguments.contains("--probe-interactions") {
-        exit(MainActor.assumeIsolated { InteractionProbe.run() })
-    }
-
-    if CommandLine.arguments.contains("--probe-comparison-ui") {
-        exit(MainActor.assumeIsolated { ComparisonUIProbe.run() })
-    }
-
-    if CommandLine.arguments.contains("--probe-shelf-ui") {
-        exit(MainActor.assumeIsolated { ShelfUIProbe.run() })
-    }
-
-    if CommandLine.arguments.contains("--probe-workflow") {
-        exit(MainActor.assumeIsolated { WorkflowProbe.run() })
-    }
-
-    if CommandLine.arguments.contains("--probe-iteration") {
-        exit(MainActor.assumeIsolated { IterationProbe.run() })
-    }
-
+    probe("--probe-recent-tasks", RecentTasksProbe.run)
+    probe("--probe-favorite-preview", FavoritePreviewProbe.run)
+    probe("--probe-conversion-impact", ConversionImpactProbe.run)
+    probe("--probe-favorites", FavoriteFormatsProbe.run)
+    probe("--probe-shelf-enhancements", ShelfEnhancementProbe.run)
+    probe("--probe-output-summary", OutputSummaryProbe.run)
+    probe("--probe-task-options", TaskOptionsProbe.run)
+    probe("--probe-fan-safety", FanSafetyProbe.run)
+    probe("--probe-interactions", InteractionProbe.run)
+    probe("--probe-comparison-ui", ComparisonUIProbe.run)
+    probe("--probe-shelf-ui", ShelfUIProbe.run)
+    probe("--probe-workflow", WorkflowProbe.run)
+    probe("--probe-iteration", IterationProbe.run)
     if let index = CommandLine.arguments.firstIndex(of: "--probe-acceptance") {
         let inputs = CommandLine.arguments.count > index + 1
             ? CommandLine.arguments[index + 1]
@@ -206,44 +184,20 @@ func runChecksIfRequested() {
         exit(MainActor.assumeIsolated { AcceptanceProbe.run(inputs: inputs) })
     }
 
-    if CommandLine.arguments.contains("--probe-paw-tick") {
-        exit(MainActor.assumeIsolated { PawTickProbe.run() })
-    }
-
-    if CommandLine.arguments.contains("--probe-fan-level") {
-        exit(MainActor.assumeIsolated { FanLevelProbe.run() })
-    }
-
-    if CommandLine.arguments.contains("--probe-paw") {
-        exit(MainActor.assumeIsolated { PawProbe.run() })
-    }
-
-    if CommandLine.arguments.contains("--probe-theme") {
-        exit(MainActor.assumeIsolated { ThemeProbe.run() })
-    }
-
-    if CommandLine.arguments.contains("--probe-assets") {
-        exit(MainActor.assumeIsolated { AssetProbe.run() })
-    }
-
+    probe("--probe-paw-tick", PawTickProbe.run)
+    probe("--probe-fan-level", FanLevelProbe.run)
+    probe("--probe-paw", PawProbe.run)
+    probe("--probe-theme", ThemeProbe.run)
+    probe("--probe-assets", AssetProbe.run)
     if let index = CommandLine.arguments.firstIndex(of: "--dump-main") {
         let path = CommandLine.arguments.count > index + 1
             ? CommandLine.arguments[index + 1] : "/tmp/totori-main.png"
         exit(MainActor.assumeIsolated { MainWindowRender.run(outputPath: path) })
     }
 
-    if CommandLine.arguments.contains("--probe-shelf") {
-        exit(MainActor.assumeIsolated { ShelfProbe.run() })
-    }
-
-    if CommandLine.arguments.contains("--probe-anim") {
-        exit(MainActor.assumeIsolated { FanAnimProbe.run() })
-    }
-
-    if CommandLine.arguments.contains("--simulate-drag") {
-        exit(MainActor.assumeIsolated { FanSimulation.run() })
-    }
-
+    probe("--probe-shelf", ShelfProbe.run)
+    probe("--probe-anim", FanAnimProbe.run)
+    probe("--simulate-drag", FanSimulation.run)
     if let index = CommandLine.arguments.firstIndex(of: "--dump-panel") {
         let path = CommandLine.arguments.count > index + 1
             ? CommandLine.arguments[index + 1]

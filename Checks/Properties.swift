@@ -11,6 +11,7 @@ enum Properties {
         try catalog(root)
         media()
         remux()
+        toolsAndQuality()
         try batches(root)
         try streamOrder()
         try pages(root)
@@ -141,20 +142,26 @@ enum Properties {
 
     static func remux() {
         for codec in ["h264","hevc","vp9"] {
-            for audio in [[], ["aac"], ["aac","aac"], ["flac","opus"], ["unknown"]] {
+            for audio in [[], ["aac"], ["aac","aac"], ["flac","opus"], ["flac","aac"], ["aac","unknown"], ["unknown"]] {
                 for ext in ["mp4","mov","mkv","webm","prores","hevc"] {
                     var info = Engine.MediaProbe()
                     info.inspected = true
                     info.videoCodec = codec
                     info.audio = audio
                     info.subtitles = ["subrip","ass"]
-                    for preset in CompressionPreset.allCases {
-                        precondition(!info.canRemux(from: "m4v", to: ext, options: .make(preset)))
+                    let aac = audio.allSatisfy { $0 == "aac" }
+                    let sound = ext == "mkv" ? !audio.contains("unknown") : aac && ["mp4","mov","hevc"].contains(ext)
+                    let compatible = ext == "mkv" ? codec != "vp9" && sound
+                        : ["mp4","mov"].contains(ext) && codec == "h264" && aac
+                    for source in ["m4v", "mp4", "mov", "mkv"] {
+                        let plan = info.copyPlan(from: source, to: ext, options: .none)
+                        precondition(plan.audio == (sound && !audio.isEmpty))
+                        precondition(plan.video == (compatible && source != ext))
                     }
-                    let compatible = ext == "mkv" ? codec != "vp9" && !audio.contains("unknown")
-                        : ["mp4","mov"].contains(ext) && codec == "h264" && audio.allSatisfy { $0 == "aac" }
-                    precondition(info.canRemux(from: "m4v", to: ext, options: .none) == compatible)
-                    precondition(!info.canRemux(from: ext, to: ext, options: .none))
+                    precondition(info.copyPlan(from: "avi", to: ext, options: .none) == (false,false))
+                    for preset in CompressionPreset.allCases {
+                        precondition(info.copyPlan(from: "m4v", to: ext, options: .make(preset)) == (false,false))
+                    }
                     precondition(info.matchesTracks(info, copied: true))
                     var saved = info
                     saved.subtitles.removeLast()
@@ -168,7 +175,70 @@ enum Properties {
                 }
             }
         }
-        print("PASS remux eligibility and missing tracks")
+        for duration in [0.0, 59.99, 60, 600] {
+            for pixels in ["yuv420p", "yuv420p10le", "yuv444p"] {
+                for order in ["progressive", "tt", "unknown"] {
+                    let info = Engine.parseProbe(json: """
+                    {"format":{"duration":"\(duration)"},"streams":[{"codec_type":"video",
+                    "codec_name":"hevc","pix_fmt":"\(pixels)","field_order":"\(order)"}]}
+                    """)
+                    precondition(!info.useHardwareDecode(for: "mov"))
+                    precondition(info.useHardwareDecode(for: "mkv") ==
+                        (duration >= 60 && pixels == "yuv420p" && order == "progressive"))
+                }
+            }
+        }
+        var hd = Engine.MediaProbe()
+        hd.videoCodec = "h264"
+        hd.pixelFormat = "yuv420p"
+        hd.duration = 60
+        hd.progressive = true
+        for height in [720, 1079, 1080, 2160] {
+            hd.height = height
+            precondition(hd.useHardwareDecode(for: "mkv") == (height >= 1080))
+        }
+        print("PASS remux eligibility, decoder limits and missing tracks")
+    }
+
+    static func toolsAndQuality() {
+        let items = ToolKind.allCases.map(FanItem.tool) + ActionKind.allCases.map(FanItem.action)
+        precondition(Set(items.map(\.id)).count == items.count)
+        precondition(items.allSatisfy { !$0.title.isEmpty && !$0.hint.isEmpty && !$0.symbol.isEmpty })
+        for kind in FileKind.allCases {
+            for ext in ["pdf","png",""] {
+                for count in 1...3 {
+                    for menu in [false,true] {
+                        let pdf = ext == "pdf"
+                        let merge = pdf && (!menu || count > 1)
+                        var expected: Set<ToolKind> = [.zipArchive]
+                        if kind == .image {
+                            expected.formUnion([.cropImage, .redactImage, .rotateRight, .stripMetadata,
+                                                .compressImage, .resizeSmall, .qrText, .toPDF])
+                        }
+                        if kind == .media { expected.insert(.trimMedia) }
+                        if kind == .document { expected.insert(.toPDF) }
+                        if pdf { expected.insert(.splitPDF) }
+                        if merge { expected.insert(.mergePDF) }
+                        let tools = ToolKind.allCases.filter { $0.supports(kind: kind, firstExtension: ext, canMerge: merge) }
+                        precondition(Set(tools) == expected)
+                    }
+                }
+            }
+        }
+        let presets: [(CompressionPreset, Double, CGFloat?, Int, String)] = [
+            (.smaller, 0.50, 1600, 30, "2M"), (.balanced, 0.76, 2560, 25, "4M"), (.quality, 0.90, nil, 19, "8M")
+        ]
+        precondition(presets.count == CompressionPreset.allCases.count)
+        for (preset, jpeg, side, crf, rate) in presets {
+            let task = TaskConversionQuality(rawValue: preset.rawValue)!.options
+            let compressed = CompressionOptions.make(preset)
+            precondition(compressed.maxSide == side && compressed.jpegQuality == jpeg)
+            precondition(compressed.videoCRF == crf && compressed.videoBitrate == rate)
+            precondition(task.maxSide == nil && task.preset == preset)
+            precondition(task.videoCRF == compressed.videoCRF && task.jpegQuality == compressed.jpegQuality)
+            for format in FormatCatalog.all { precondition(!preset.guidance(for: format).isEmpty) }
+        }
+        print("PASS tools and quality")
     }
 
     static func batches(_ root: URL) throws {
@@ -195,7 +265,7 @@ enum Properties {
             var cursor = 0
             let results = ConversionService.batch(urls, format: jpg, options: .none, cancellation: token,
                 start: { range in
-                    precondition(range.lowerBound == cursor && (1...4).contains(range.count))
+                    precondition(range.lowerBound == cursor && (1...8).contains(range.count))
                     cursor = range.upperBound
                 }, finish: { end, items in
                     precondition(end == cursor && items.allSatisfy(\.ok))
@@ -210,7 +280,7 @@ enum Properties {
         let stopped = ConversionService.batch(inputs, format: jpg, options: .none, cancellation: token,
                                                finish: { _,_ in token.cancel() })
         let done = stopped.prefix(while: \.ok).count
-        precondition((1...4).contains(done) && stopped.count == inputs.count && stopped.dropFirst(done).allSatisfy(\.cancelled))
+        precondition((1...8).contains(done) && stopped.count == inputs.count && stopped.dropFirst(done).allSatisfy(\.cancelled))
         let compressed = ConversionService.batch(inputs, format: jpg, options: .make(.balanced),
                                                   cancellation: ConversionCancellation(), compress: true)
         precondition(compressed.allSatisfy { $0.keptOriginal || ($0.ok && $0.outputSummary?.isSmaller == true) })
@@ -300,27 +370,28 @@ enum Properties {
             }
         }
         // 每轮结果取成功、失败或超时，穷举硬件和软件重试。
-        for pro in [false,true] {
+        for encoder in ["prores_videotoolbox", "libx264", "other"] {
             for sub in [false,true] {
                 for scenario in 0..<9 {
                     var attempts = [[String]](), removed = 0, code = scenario
-                    let encoder = pro ? "prores_videotoolbox" : "other"
-                    let result = Engine.runMedia([encoder], proRes: pro, subtitles: sub ? ["sub"] : [],
-                                                 tail: ["out"], cleanup: { removed += 1 }) { args in
+                    let hw = encoder == "libx264" ? ["-hwaccel", "auto"] : []
+                    let tail = ["-map", "0:a?", "-c:a", "copy"] + (sub ? ["-map", "0:s:0"] : []) + ["out"]
+                    let input = hw + ["-i", "/tmp/auto", "-c:v", encoder] + tail
+                    let result = Engine.runMedia(input, cleanup: { removed += 1 }) { args in
                         attempts.append(args)
                         let state = code % 3
                         code /= 3
                         return Shell.Result(status: state == 0 ? 0 : 1, stdout: "", stderr: "", timedOut: state == 2)
                     }
                     let states = [scenario % 3, scenario / 3]
-                    let limit = pro ? 2 : 1
+                    let limit = encoder == "other" ? 1 : 2
                     let count = min(limit, (states.firstIndex { $0 != 1 } ?? 2) + 1)
                     precondition(attempts.count == count && removed == count - 1)
                     precondition(result.timedOut == (states[count - 1] == 2))
-                    for (i,args) in attempts.enumerated() {
-                        precondition(args.first == (pro && i > 0 ? "prores_ks" : encoder))
-                        precondition(args.contains("sub") == sub)
-                        precondition(args.last == "out")
+                    precondition(attempts.first == input)
+                    if count == 2 {
+                        let software = encoder == "libx264" ? encoder : "prores_ks"
+                        precondition(attempts.last == ["-i", "/tmp/auto", "-c:v", software] + tail)
                     }
                 }
             }
@@ -382,7 +453,15 @@ enum Properties {
             for current in -2...2 {
                 for n in 0...3 {
                     let urls = Array(repeating: URL(fileURLWithPath: "/tmp/example"), count: n)
-                    precondition(FanController.acceptsDrag(idle: idle, current: current, urls: urls) == (idle != current && n > 0))
+                    for end in [current, current + 1] {
+                        var reads = 0
+                        let result = FanController.dragSelection(idle: idle, changeCount: { reads == 0 ? current : end }) {
+                            reads += 1
+                            return urls
+                        }
+                        precondition(reads == (idle == current ? 0 : 1))
+                        precondition(result == (idle != current && current == end && n > 0 ? urls : nil))
+                    }
                 }
             }
         }
@@ -438,6 +517,30 @@ enum Properties {
     }
 
     static func files(_ root: URL) throws {
+        for n in 0...8 {
+            let values: [Int?] = ConversionService.orderedMap(n) { $0.isMultiple(of: 3) ? nil : $0 }
+            precondition(values == (0..<n).map { $0.isMultiple(of: 3) ? nil : $0 })
+        }
+        let fm = FileManager.default
+        let original = root.appendingPathComponent("stamp.bin")
+        let replacement = root.appendingPathComponent("replacement.bin")
+        for (i, url) in [original, replacement].enumerated() {
+            try Data([UInt8(i)]).write(to: url)
+            try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 123456789)], ofItemAtPath: url.path)
+        }
+        let first = FileMetadataKey(original)
+        try fm.removeItem(at: original)
+        try fm.moveItem(at: replacement, to: original)
+        let second = FileMetadataKey(original)
+        precondition(first.modified == second.modified && first.byteCount == second.byteCount && first != second)
+        for rotation in [-90, 0, 90, 180] {
+            let info = Engine.parseProbe(json: """
+                {"streams":[{"codec_type":"video","disposition":{"attached_pic":1}},
+                 {"codec_type":"video","width":1920,"tags":{"rotate":"42"},"side_data_list":[{"rotation":\(rotation)}]},
+                 {"codec_type":"audio","duration":"22.5"},{"codec_type":"audio","duration":8}]}
+                """)
+            precondition(info.width == 1920 && info.rotation == Double(rotation) && info.streamDuration == 22.5)
+        }
         for base in ["中文 名","a.b","é"] {
             let url = root.appendingPathComponent(base + ".txt")
             for n in 1...8 {

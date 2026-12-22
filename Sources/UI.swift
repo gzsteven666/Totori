@@ -96,11 +96,11 @@ struct ContentView: View {
                     .foregroundStyle(Palette.textSecondary)
             }
             Spacer()
-            Button { RecentTasksWindow.shared.present() } label: { Label("最近任务", systemImage: "clock.arrow.circlepath") }
+            Button { RecentTasksWindow.present() } label: { Label("最近任务", systemImage: "clock.arrow.circlepath") }
                 .controlSize(.small).accessibilityIdentifier("recent.open")
             Button { FileShelf.shared.toggle() } label: { Label("文件浮窗", systemImage: "square.on.square") }
                 .controlSize(.small).disabled(model.isConverting)
-            Button { SettingsWindow.shared.present() } label: { Label("设置", systemImage: "gearshape") }
+            Button { SettingsWindow.present() } label: { Label("设置", systemImage: "gearshape") }
                 .controlSize(.small).keyboardShortcut(",", modifiers: .command)
                 .focusable().focused($focusedControl, equals: .settings)
         }

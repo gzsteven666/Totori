@@ -4,11 +4,7 @@ import AppKit
 @MainActor
 enum FavoritePreviewProbe {
     static func run() -> Int32 {
-        var failures = 0
-        func expect(_ ok: Bool, _ label: String) {
-            if !ok { failures += 1 }
-            print("  \(ok ? "✓" : "✕") \(label)")
-        }
+        let expect = ProbeReport(title: "预览")
 
         print("== 常用花瓣预览 ==")
         let labelWidth = FavoritePreviewMetrics.petalSize.width - FavoritePreviewMetrics.padding * 2 - FavoritePreviewMetrics.badge - FavoritePreviewMetrics.gap
@@ -84,7 +80,6 @@ enum FavoritePreviewProbe {
             }
         }
 
-        print(failures == 0 ? "结果：预览 OK ✅" : "结果：\(failures) 项失败 ❌")
-        return failures == 0 ? 0 : 1
+        return expect.finish()
     }
 }

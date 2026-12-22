@@ -1,8 +1,6 @@
 import Foundation
 import CoreGraphics
-import ImageIO
 import PDFKit
-import UniformTypeIdentifiers
 import AppKit
 
 extension Engine {
@@ -68,21 +66,15 @@ extension Engine {
             // 最多三页；遇到大页面立即提交，避免同时保留多张海报。
             if number < count && batch.count < 3 && image.bytesPerRow * image.height <= 16 * 1024 * 1024 { continue }
             let jobs = batch
-            let lock = NSLock()
-            var errors = [Int: Error]()
-            DispatchQueue.concurrentPerform(iterations: jobs.count) { i in
-                do {
+            let results = ConversionService.orderedMap(jobs.count) { i in
+                Result {
                     try token?.check()
                     try writeBitmap(jobs[i].0, to: jobs[i].1, jpegQuality: 0.9)
-                } catch {
-                    lock.lock()
-                    errors[i] = error
-                    lock.unlock()
                 }
             }
-            for i in jobs.indices {
+            for i in results.indices {
                 try token?.check()
-                if let error = errors[i] { throw error }
+                try results[i].get()
                 render(0.05 + 0.95 * (Double(number - jobs.count + i + 1) / Double(count)))
             }
             batch.removeAll(keepingCapacity: true)

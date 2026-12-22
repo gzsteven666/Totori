@@ -67,10 +67,12 @@ open "Totori.app"               # 启动（菜单栏出现图标，同时打开�
 | --- | --- | --- |
 | png / jpg / heic / tiff / bmp / gif / webp / avif | png / jpg / heic / tiff / webp / pdf | ImageIO（`CGImageDestination`），AVIF / BMP / GIF / JP2 同走这条管线，因此都遵守“清除元数据”和缩边选项并校正 EXIF 方向（GIF 保留多帧）；WebP 使用 `cwebp`（先把方向转进像素），按档位设置质量，保留原像素尺寸。清除元数据重绘时沿用原图的 RGB 色彩空间（如 Display P3），源图超过 8 位时用 16 位画布，不会被压成 8-bit |
 | doc / docx / rtf / html / txt / md / odt / pages / epub 等 | pdf / html / txt / rtf / docx / odt | LibreOffice headless 优先（`soffice --convert-to`），失败退 `cupsfilter`（PDF）或 `textutil`。演示文稿、电子表格和 PDF 只提供 PDF / HTML 输出（其余格式 LibreOffice 与 `textutil` 均无法产出）；csv / tsv 不提供 EPUB / Markdown。多文件取共同支持的格式 |
-| mp4 / mov / mkv / webm / avi / mp3 / flac / wav / m4a / ogg 等 | mp4 / mov / webm / gif / mp3 / m4a / wav | `ffmpeg`：未指定质量档时，兼容的 MP4 / MOV / M4V / MKV 跨容器转换优先复制音视频流，其他 MP4 / MOV 默认走 `h264_videotoolbox`（硬编）、WebM 走 `libvpx-vp9`+`libopus`、音频 `libmp3lame`/`aac`/`pcm_s16le`，进度用 `-progress pipe:1` 实时解析。MP4 / MOV / MKV / WebM 保留全部音轨（AVI / WMV 取第一条），字幕轨：MKV 原样复制（mov_text 转 SRT），MP4 / MOV 转 mov_text，WebM 转 WebVTT，图片字幕（PGS、DVD）只在 MKV 保留，AVI / WMV 不保留；多轨目标需要 ffprobe，无法保留全部字幕或输出轨道数不匹配时报告失败；未选质量档位且需重编码时 MP4 / MOV 码率按分辨率与帧率估算（1080p30 约 6 Mbps，先按源码率封顶，再限制在 0.5–50 Mbps）；连续 120 秒输出时间没有推进才判定卡死并中止，总时长不设上限；纯音频文件不提供视频与 GIF 输出 |
+| mp4 / mov / mkv / webm / avi / mp3 / flac / wav / m4a / ogg 等 | mp4 / mov / webm / gif / mp3 / m4a / wav | `ffmpeg`：未指定质量档时，兼容的 MP4 / MOV / M4V / MKV 跨容器转换优先复制音视频流，需要重编码的 MKV 可保留兼容的音轨，长片符合条件时尝试硬件解码（见[验证记录](docs/PROPERTIES.zh.md)）。其他 MP4 / MOV 默认走 `h264_videotoolbox`（硬编）、WebM 走 `libvpx-vp9`+`libopus`、音频 `libmp3lame`/`aac`/`pcm_s16le`，进度用 `-progress pipe:1` 实时解析。MP4 / MOV / MKV / WebM 保留全部音轨（AVI / WMV 取第一条），字幕轨：MKV 原样复制（mov_text 转 SRT），MP4 / MOV 转 mov_text，WebM 转 WebVTT，图片字幕（PGS、DVD）只在 MKV 保留，AVI / WMV 不保留；多轨目标需要 ffprobe，无法保留全部字幕或输出轨道数不匹配时报告失败；未选质量档位且需重编码时 MP4 / MOV 码率按分辨率与帧率估算（1080p30 约 6 Mbps，先按源码率封顶，再限制在 0.5–50 Mbps）；连续 120 秒输出时间没有推进才判定卡死并中止，总时长不设上限；纯音频文件不提供视频与 GIF 输出 |
 | zip / tar / gz 等 | zip | `ditto -c -k --keepParent` 外层打包，原扩展名保留为 `.tar.zip` 等 |
 
-**已知行为**：同名文件自动加序号（`文件名 2.png`），不会覆盖；符合条件的静态图片每组最多并行处理 4 张，其他任务按队列执行，主窗口显示整体进度。
+长片需要重新编码到 MKV 时，逐行扫描的 8 位 HEVC（yuv420p，至少 60 秒）会尝试硬件解码，再用原参数编码 H.264。默认档 MP4、MOV、M4V、MKV 输入转 MP4、MOV、HEVC 或 MKV 时，若所有音轨都是 AAC，可保留原音轨。详见[长片校验和测速](docs/PROPERTIES.zh.md)。
+
+**已知行为**：同名文件自动加序号（`文件名 2.png`），不会覆盖；符合条件的静态图片每组最多并行处理 8 张（单张上限 1200 万像素，组内合计最多 4800 万像素），其他任务按队列执行，主窗口显示整体进度。
 
 没有扩展名或扩展名不认识的文件按文件头识别类型（图片、音视频、PDF、RTF、压缩包等常见格式），输出名沿用原文件名。
 
@@ -80,7 +82,7 @@ open "Totori.app"               # 启动（菜单栏出现图标，同时打开�
 
 ## 自检覆盖
 
-`--selftest` 生成合成样本，覆盖 41 项（文档类需要 LibreOffice 可用）：图片、文档和音视频转换，同名避让、标注、修剪、压缩、二维码、PDF 合并与拆页、竖图转 WebP / AVIF / JP2 的方向、Display P3 色域保留、多音轨保留、视频码率估算、输出格式过滤、子进程输出完整性、空闲超时、文档引擎配置损坏恢复等。本机 41 项通过；这不代表所有输入文件或所有系统版本均已验证。
+`--selftest` 生成合成样本，文档类需要 LibreOffice。检查范围包括图片、文档和音视频转换，同名避让、标注、修剪、压缩、二维码、PDF 合并与拆页、竖图转 WebP / AVIF / JP2 的方向、Display P3 色域保留、多音轨保留、视频码率估算、输出格式过滤、子进程输出完整性、空闲超时、文档引擎配置损坏恢复等。实际用例数量取决于本机可用的编码器和工具。
 
 新增 `--probe-favorites`（常用顺序、呼出快照、更多分流）及 `--probe-shelf-enhancements`（浮窗反馈、紧凑模式与拖动状态）。
 

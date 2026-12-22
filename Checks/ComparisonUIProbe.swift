@@ -6,11 +6,7 @@ import CoreGraphics
 @MainActor
 enum ComparisonUIProbe {
     static func run() -> Int32 {
-        var failures = 0
-        func expect(_ ok: Bool, _ label: String) {
-            if !ok { failures += 1 }
-            print("  \(ok ? "✓" : "✕") \(label)")
-        }
+        let expect = ProbeReport(title: "对比状态")
 
         func bitmap(_ width: Int, _ height: Int) -> CGImage? {
             guard let context = CGContext(data: nil, width: width, height: height,
@@ -245,7 +241,6 @@ enum ComparisonUIProbe {
             }
         }
 
-        print(failures == 0 ? "结果：对比状态 OK ✅" : "结果：\(failures) 项失败 ❌")
-        return failures == 0 ? 0 : 1
+        return expect.finish()
     }
 }

@@ -144,7 +144,7 @@ enum FormatCatalog {
     private static let presentationExts: Set<String> = ["pptx", "ppt", "key", "odp"]
     /// csv / tsv 在 LibreOffice 中按表格打开，转文字类格式靠 textutil 兜底；它写不了 epub / md。
     private static let tabularTextExts: Set<String> = ["csv", "tsv"]
-    private static let audioExts: Set<String> = [
+    static let audioExts: Set<String> = [
         "mp3", "m4a", "aac", "flac", "wav", "aiff", "aif", "ogg", "opus", "wma",
         "caf", "amr", "ape", "mka", "m4b", "aifc",
     ]

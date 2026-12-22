@@ -6,11 +6,7 @@ import UniformTypeIdentifiers
 @MainActor
 enum ComparisonBatchProbe {
     static func run() async -> Int32 {
-        var passed = 0, failed = 0
-        func expect(_ ok: Bool, _ label: String) {
-            if ok { passed += 1 } else { failed += 1 }
-            print("\(ok ? "PASS" : "FAIL") \(label)")
-        }
+        let expect = ProbeReport()
         let fm = FileManager.default
         let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("totori-comparison-batch-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: folder) }
@@ -164,8 +160,8 @@ enum ComparisonBatchProbe {
         } catch {
             expect(false, "测试准备或读取失败：\(error.localizedDescription)")
         }
-        print("结果：连续图片对比 \(passed) 通过，\(failed) 失败")
-        return failed == 0 ? 0 : 1
+        print("结果：连续图片对比 \(expect.passed) 通过，\(expect.failed) 失败")
+        return expect.status
     }
 
     private static func waitUntil(_ predicate: () async -> Bool) async -> Bool {

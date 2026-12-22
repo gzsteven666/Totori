@@ -92,42 +92,42 @@ enum FanMode: String, CaseIterable, Identifiable {
     }
 }
 
+/// 同一个工具或动作的标题、说明和图标由一个分支定义。
+fileprivate typealias FanLabel = (title: String, hint: String, symbol: String)
+
 enum ToolKind: String, CaseIterable, Identifiable {
     case cropImage, redactImage, compressImage, rotateRight, resizeSmall, stripMetadata, toPDF, mergePDF, splitPDF, zipArchive, qrText, trimMedia
 
     var id: String { rawValue }
 
-    var title: String {
+    fileprivate var label: FanLabel {
         switch self {
-        case .cropImage:     return "裁剪"
-        case .redactImage:   return "标注"
-        case .compressImage: return "压缩图片"
-        case .rotateRight:   return "右转 90°"
-        case .stripMetadata: return "去元数据"
-        case .mergePDF:      return "合并 PDF"
-        case .splitPDF:      return "拆分 PDF"
-        case .toPDF:         return "转成 PDF"
-        case .zipArchive:    return "打包 ZIP"
-        case .qrText:        return "识别二维码"
-        case .trimMedia:     return "修剪"
-        case .resizeSmall:   return "缩到一半"
+        case .cropImage: return ("裁剪", "拖框选取", "crop")
+        case .redactImage: return ("标注", "涂黑 / 画笔", "rectangle.fill")
+        case .compressImage: return ("压缩图片", "画质换体积", "arrow.down.right.and.arrow.up.left")
+        case .rotateRight: return ("右转 90°", "顺时针", "rotate.right")
+        case .stripMetadata: return ("去元数据", "抹掉 EXIF", "eye.slash")
+        case .mergePDF: return ("合并 PDF", "多份并一份", "doc.on.doc.fill")
+        case .splitPDF: return ("拆分 PDF", "一页一个", "scissors")
+        case .toPDF: return ("转成 PDF", "单页 PDF", "doc.richtext")
+        case .zipArchive: return ("打包 ZIP", "压缩包", "archivebox")
+        case .qrText: return ("识别二维码", "读内容并复制", "qrcode.viewfinder")
+        case .trimMedia: return ("修剪", "选区间截取", "scissors")
+        case .resizeSmall: return ("缩到一半", "边长 50%", "arrow.down.left.and.arrow.up.right")
         }
     }
+    var title: String { label.title }
 
-    var hint: String {
+    /// 花瓣允许先选单个 PDF，菜单要求至少两个，执行时始终检查数量。
+    func supports(kind: FileKind, firstExtension: String, canMerge: @autoclosure () -> Bool) -> Bool {
         switch self {
-        case .cropImage:     return "拖框选取"
-        case .redactImage:   return "涂黑 / 画笔"
-        case .compressImage: return "画质换体积"
-        case .rotateRight:   return "顺时针"
-        case .stripMetadata: return "抹掉 EXIF"
-        case .mergePDF:      return "多份并一份"
-        case .splitPDF:      return "一页一个"
-        case .toPDF:         return "单页 PDF"
-        case .zipArchive:    return "压缩包"
-        case .qrText:        return "读内容并复制"
-        case .trimMedia:     return "选区间截取"
-        case .resizeSmall:   return "边长 50%"
+        case .cropImage, .redactImage, .compressImage, .rotateRight, .resizeSmall, .stripMetadata, .qrText:
+            return kind == .image
+        case .trimMedia: return kind == .media
+        case .toPDF: return kind == .image || kind == .document
+        case .splitPDF: return firstExtension == "pdf"
+        case .mergePDF: return canMerge()
+        case .zipArchive: return true
         }
     }
 }
@@ -137,25 +137,14 @@ enum ActionKind: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var title: String {
+    fileprivate var label: FanLabel {
         switch self {
-        case .airDrop:  return "隔空投送"
-        case .copy:     return "拷贝"
-        case .move:     return "移动"
-        case .copyPath: return "拷贝路径"
-        case .terminal: return "终端"
-        case .reveal:   return "在访达"
-        }
-    }
-
-    var hint: String {
-        switch self {
-        case .airDrop:  return "发到附近设备"
-        case .copy:     return "到剪贴板"
-        case .move:     return "到下载文件夹"
-        case .copyPath: return "POSIX 路径"
-        case .terminal: return "打开所在目录"
-        case .reveal:   return "显示位置"
+        case .airDrop: return ("隔空投送", "发到附近设备", "antenna.radiowaves.left.and.right")
+        case .copy: return ("拷贝", "到剪贴板", "doc.on.doc")
+        case .move: return ("移动", "到下载文件夹", "folder")
+        case .copyPath: return ("拷贝路径", "POSIX 路径", "link")
+        case .terminal: return ("终端", "打开所在目录", "terminal")
+        case .reveal: return ("在访达", "显示位置", "magnifyingglass")
         }
     }
 }
@@ -199,53 +188,16 @@ enum FanItem: Identifiable, Hashable {
         }
     }
 
-    var title: String {
+    private var label: FanLabel {
         switch self {
-        case .format(let f): return f.name
-        case .tool(let t):   return t.title
-        case .action(let a): return a.title
-        case .moreFormats: return "更多"
+        case .format(let f): return (f.name, f.hint, Self.symbol(for: f))
+        case .tool(let t): return t.label
+        case .action(let a): return a.label
+        case .moreFormats: return ("更多", "松手后选择其他格式", "ellipsis.circle")
         }
     }
 
-    var hint: String {
-        switch self {
-        case .format(let f): return f.hint
-        case .tool(let t):   return t.hint
-        case .action(let a): return a.hint
-        case .moreFormats: return "松手后选择其他格式"
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .format(let f):     return FanItem.symbol(for: f)
-        case .moreFormats:      return "ellipsis.circle"
-        case .tool(let t):
-            switch t {
-            case .cropImage:     return "crop"
-            case .redactImage:   return "rectangle.fill"
-            case .compressImage: return "arrow.down.right.and.arrow.up.left"
-            case .rotateRight:   return "rotate.right"
-            case .stripMetadata: return "eye.slash"
-            case .toPDF:         return "doc.richtext"
-            case .mergePDF:      return "doc.on.doc.fill"
-            case .splitPDF:      return "scissors"
-            case .zipArchive:    return "archivebox"
-            case .qrText:        return "qrcode.viewfinder"
-            case .trimMedia:     return "scissors"
-            case .resizeSmall:   return "arrow.down.left.and.arrow.up.right"
-            }
-        case .action(let a):
-            switch a {
-            case .airDrop:  return "antenna.radiowaves.left.and.right"
-            case .copy:     return "doc.on.doc"
-            case .move:     return "folder"
-            case .copyPath: return "link"
-            case .terminal: return "terminal"
-            case .reveal:   return "magnifyingglass"
-            }
-        }
-    }
+    var title: String { label.title }
+    var hint: String { label.hint }
+    var symbol: String { label.symbol }
 }
-

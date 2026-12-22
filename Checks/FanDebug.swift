@@ -60,6 +60,22 @@ enum MenuModeProbe {
         }
 
         DispatchQueue.main.async {
+            // 两个独立窗口反复重开，只能各保留一个可见实例。
+            let panels: [(String, () -> Void)] = [
+                ("totori.recentTasks", RecentTasksWindow.present),
+                ("totori.favorites", FavoriteFormatsWindow.present)
+            ]
+            for _ in 0..<2 {
+                for (_, show) in panels { show() }
+                for (id, _) in panels {
+                    let visible = app.windows.filter { $0.identifier?.rawValue == id && $0.isVisible }
+                    expect(visible.count == 1 && visible.first?.contentView != nil, "重复打开面板 \(id)")
+                }
+            }
+            for window in app.windows where panels.contains(where: { $0.0 == window.identifier?.rawValue }) {
+                window.close()
+            }
+
             let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("xj-menu")
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let file = dir.appendingPathComponent("菜单样本.png")
@@ -69,35 +85,35 @@ enum MenuModeProbe {
 
             let controller = FanController.shared
             controller.debugSuppressActions = true
-            controller.debugPresentMenuMode(urls: [file])
+            controller.showMenu(mode: .convert, urls: [file])
 
             // 菜单打开后通常没有按住鼠标：连续 tick 不能把它关掉
             for _ in 0..<5 {
                 controller.tick(buttonDown: false, modifiers: FanModifiers(), at: NSEvent.mouseLocation)
             }
-            expect(controller.debugWheelVisible, "菜单模式不被无按键 tick 关闭")
+            expect(controller.debugVisible, "菜单模式不被无按键 tick 关闭")
             expect(controller.debugMenuMode, "仍处于菜单呈现")
 
             // 点选一次：执行一次后关闭，再次 tick 不再执行
             let before = controller.debugApplyCount
-            controller.debugClick(at: 0)
+            controller.selectMenuItem(at: 0)
             let after = controller.debugApplyCount
             expect(after == before + 1, "点选执行一次（\(before) → \(after)）")
-            expect(!controller.debugWheelVisible, "执行后收起")
+            expect(!controller.debugVisible, "执行后收起")
             controller.tick(buttonDown: false, modifiers: FanModifiers(), at: NSEvent.mouseLocation)
             expect(controller.debugApplyCount == after, "收起后不会再执行")
 
-            controller.debugPresentMenuMode(urls: [file])
+            controller.showMenu(mode: .convert, urls: [file])
             controller.debugHighlight(0)
             controller.debugKey(124)
             controller.tick(buttonDown: false, modifiers: FanModifiers(), at: NSEvent.mouseLocation)
             expect(controller.debugHighlighted == 1, "键盘选中不被静止指针轮询覆盖")
             let beforeReturn = controller.debugApplyCount
             controller.debugKey(36)
-            expect(controller.debugApplyCount == beforeReturn + 1 && !controller.debugWheelVisible, "回车执行一次并收起")
-            controller.debugPresentMenuMode(urls: [file])
+            expect(controller.debugApplyCount == beforeReturn + 1 && !controller.debugVisible, "回车执行一次并收起")
+            controller.showMenu(mode: .convert, urls: [file])
             controller.debugKey(53)
-            expect(!controller.debugWheelVisible, "Esc 取消菜单滚轮")
+            expect(!controller.debugVisible, "Esc 取消菜单滚轮")
 
             // 真实拖拽路径保持不变：按下 → 移动 → 松开执行一次
             controller.debugSuppressActions = true
@@ -107,7 +123,7 @@ enum MenuModeProbe {
             controller.debugHighlight(0)
             controller.tick(buttonDown: false, modifiers: FanModifiers(), at: NSEvent.mouseLocation)
             expect(controller.debugApplyCount == beforeDrag + 1, "真实拖拽松手执行一次")
-            expect(!controller.debugWheelVisible, "拖拽执行后收起")
+            expect(!controller.debugVisible, "拖拽执行后收起")
 
             print(failures.isEmpty ? "结果：菜单呈现 OK ✅" : "结果：\(failures.count) 项失败 ❌")
             exit(failures.isEmpty ? 0 : 1)
@@ -599,17 +615,17 @@ enum ShelfProbe {
             }
 
             // 贴边吸附
-            print("  收起前: collapsed=\(FileShelf.shared.debugCollapsed) frame=\(FileShelf.shared.debugPanelFrame)")
+            print("  收起前: collapsed=\(FileShelf.shared.debugCollapsed) frame=\(FileShelf.shared.debugFrame)")
             FileShelf.shared.collapse(to: .left)
-            print("  收起后立即: collapsed=\(FileShelf.shared.debugCollapsed) frame=\(FileShelf.shared.debugPanelFrame)")
+            print("  收起后立即: collapsed=\(FileShelf.shared.debugCollapsed) frame=\(FileShelf.shared.debugFrame)")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                let collapsedFrame = FileShelf.shared.debugPanelFrame
+                let collapsedFrame = FileShelf.shared.debugFrame
                 expect(FileShelf.shared.debugCollapsed, "贴左边缘 → 收起")
                 expect(collapsedFrame.width <= 14, "收起后宽度=\(Int(collapsedFrame.width))")
 
                 FileShelf.shared.expand()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                    let expandedFrame = FileShelf.shared.debugPanelFrame
+                    let expandedFrame = FileShelf.shared.debugFrame
                     expect(!FileShelf.shared.debugCollapsed, "悬停/调用 → 展开")
                     expect(expandedFrame.width > 200, "展开后宽度=\(Int(expandedFrame.width))")
 
@@ -782,7 +798,7 @@ enum FanSimulation {
         expect(c.debugVisible, "重新出轮（用于测试约束）")
         let far = NSPoint(x: base.x + 500, y: base.y + 300)
         c.tick(buttonDown: true, modifiers: mods(.tools), at: far)
-        if let center = c.debugCenterSnapshot {
+        if let center = c.debugWheelCenter {
             expect(abs(center.x - base.x) < 1 && abs(center.y - base.y) < 1,
                    "环完全没有移动")
         } else {

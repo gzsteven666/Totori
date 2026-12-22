@@ -14,11 +14,7 @@ enum ConversionImpactProbe {
     }
 
     private static func execute() async -> Int32 {
-        var passed = 0, failed = 0
-        func expect(_ ok: Bool, _ label: String) {
-            if ok { passed += 1 } else { failed += 1 }
-            print("\(ok ? "PASS" : "FAIL") \(label)")
-        }
+        let expect = ProbeReport()
         let fm = FileManager.default
         let folder = ProbeFixtures.work.appendingPathComponent("impact-probe-\(getpid())")
         func format(_ ext: String, _ kind: FileKind) -> OutputFormat {
@@ -118,9 +114,8 @@ enum ConversionImpactProbe {
                    "单文件按钮精简且无范围长说明")
             single.add(urls: [opaque])
             expect(single.primaryActionTitle == "转换全部 2 个", "多文件主按钮继续明确全部范围")
-        } catch { failed += 1; print("FAIL \(error)") }
-        print("RESULT \(passed) passed, \(failed) failed")
-        return failed == 0 ? 0 : 1
+        } catch { expect(false, "\(error)") }
+        return expect.finish()
     }
 
     private static func writeFixture(_ url: URL, transparent: Bool) throws {

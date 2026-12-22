@@ -9,7 +9,7 @@ from subprocess import check_output, run
 from tempfile import TemporaryDirectory
 
 
-def generate(root):
+def generate(root, *, images=True):
     def ff(*args):
         run(["ffmpeg", "-v", "error", "-nostdin", *args], check=True, cwd=root)
 
@@ -27,25 +27,28 @@ def generate(root):
        "-map", "3:s", "-map", "4:s", "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=jpn",
        "-metadata:s:s:0", "language=eng", "-metadata:s:s:1", "language=jpn",
        "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-c:s", "mov_text", "long.mp4")
+    if not images:
+        return
     for name in ("small", "hd"):
         (root / name).mkdir()
     ff("-f", "lavfi", "-i", "testsrc2=size=640x420:rate=24:duration=25", "-threads", "4", "small/%04d.png")
     ff("-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=24:duration=5", "-q:v", "2", "hd/%04d.jpg")
 
 
-def tracks(path):
+def tracks(path, audio=2):
     data = json.loads(check_output(["ffprobe", "-v", "error", "-show_entries",
-                                    "stream=codec_type,width,height:stream_tags=language",
+                                    "stream=codec_type,width,height,channels,channel_layout,sample_rate:stream_tags=language",
                                     "-of", "json", path]))
-    streams = [(s["codec_type"], s.get("width"), s.get("height"), s.get("tags", {}).get("language", "und"))
+    streams = [(s["codec_type"], s.get("width"), s.get("height"), s.get("channels"),
+                s.get("channel_layout"), s.get("sample_rate"), s.get("tags", {}).get("language", "und"))
                for s in data["streams"]]
-    if len(streams) != 5:
+    if len(streams) != audio + 3:
         raise ValueError(streams)
     def extract(*args):
         return check_output(["ffmpeg", "-v", "error", "-xerror", "-i", path, *args, "-"])
     hashes = extract("-map", "0:v", "-map", "0:a", "-c", "copy", "-f", "streamhash")
     subs = [extract("-map", f"0:s:{i}", "-f", "srt") for i in range(2)]
-    if len(hashes.splitlines()) != 3 or not all(subs):
+    if len(hashes.splitlines()) != audio + 1 or not all(subs):
         raise ValueError("missing stream data")
     return streams, hashes, subs
 

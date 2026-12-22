@@ -4,11 +4,7 @@ import Foundation
 @MainActor
 enum OutputSummaryProbe {
     static func run() -> Int32 {
-        var failures = 0
-        func expect(_ ok: Bool, _ label: String) {
-            if !ok { failures += 1 }
-            print("  \(ok ? "✓" : "✕") \(label)")
-        }
+        let expect = ProbeReport(title: "结果摘要")
 
         print("== 结果摘要 ==")
 
@@ -52,7 +48,6 @@ enum OutputSummaryProbe {
         expect(empty.text.contains("未知格式 → WEBP"), "空扩展名有兜底")
         expect(empty.outputExtension == "webp", "扩展名归一化去点号")
 
-        print(failures == 0 ? "结果：结果摘要 OK ✅" : "结果：\(failures) 项失败 ❌")
-        return failures == 0 ? 0 : 1
+        return expect.finish()
     }
 }

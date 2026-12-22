@@ -1,72 +1,23 @@
 import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
-import ImageIO
 
 // MARK: - 裁剪编辑器
 
 @MainActor
-final class CropEditor {
-    static let shared = CropEditor()
+enum CropEditor {
+    private static let panel = PanelKit()
 
-    private var window: NSWindow?
-    private var model: CropModel?
-
-    func present(url: URL) {
+    static func present(url: URL) {
         guard let image = NSImage(contentsOf: url) else {
-            presentAlert("读不到这张图片：\(url.lastPathComponent)")
+            Feedback.alert("读不到这张图片：\(url.lastPathComponent)")
             return
         }
 
         let model = CropModel(url: url, image: image)
-        self.model = model
-
-        let window = self.window ?? makeWindow()
-        self.window = window
-        window.contentView = NSHostingView(rootView: CropEditorView(
-            model: model,
-            onApply: { [weak self] in self?.apply() },
-            onCancel: { [weak self] in self?.close() }
-        ))
-        window.setContentSize(NSSize(width: 720, height: 560))
-        window.center()
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
-    }
-
-    private func makeWindow() -> NSWindow {
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 720, height: 560),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = "裁剪"
-        window.level = .floating
-        window.isReleasedWhenClosed = false
-        return window
-    }
-
-    private func apply() {
-        guard let model else { return }
-        do {
-            let output = try model.performCrop()
-            close()
-            Feedback.success("已保存", outputs: [output], comparisons: [OutputComparison(source: model.url, output: output)])
-        } catch {
-            presentAlert((error as? LocalizedError)?.errorDescription ?? "\(error)")
-        }
-    }
-
-    private func close() {
-        window?.orderOut(nil)
-        model = nil
-    }
-
-    private func presentAlert(_ text: String) {
-        let alert = NSAlert()
-        alert.messageText = text
-        alert.runModal()
+        let content = CropEditorView(model: model, onApply: {
+            Feedback.save(url, dismiss: panel.hide, write: model.performCrop)
+        }, onCancel: panel.hide)
+        panel.showWindow("裁剪", size: NSSize(width: 720, height: 560), content: content)
     }
 }
 

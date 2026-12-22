@@ -19,11 +19,7 @@ enum FavoriteFormatsProbe {
                 else { defaults.removeObject(forKey: key) }
             }
         }
-        var passed = 0, failed = 0
-        func expect(_ condition: Bool, _ label: String) {
-            if condition { passed += 1 } else { failed += 1 }
-            print("\(condition ? "PASS" : "FAIL") \(label)")
-        }
+        let expect = ProbeReport()
         let base = ProbeFixtures.inputs
         let png = base.appendingPathComponent("02-透明图层.png")
         let jpeg = base.appendingPathComponent("02-透明图层.jpg")
@@ -40,7 +36,7 @@ enum FavoriteFormatsProbe {
         FavoriteFormats.set(["jpg", "png", "heic", "webp"], for: .image)
         expect(defaults.stringArray(forKey: FavoriteFormats.storageKey(.image)) == ["jpg", "png", "heic", "webp"],
                "用户指定顺序持久化保存")
-        controller.debugPresentMenuMode(urls: [png])
+        controller.showMenu(mode: .convert, urls: [png])
         let ids = controller.model.items.map(\.id)
         let centers = controller.model.items.indices.map { controller.model.petalCenter($0) }
         expect(ids.count == 5 && ids.first == "f.image.jpg" && ids.last == "more.image", "常用四项加一个更多入口")
@@ -49,11 +45,11 @@ enum FavoriteFormatsProbe {
         expect(controller.model.items.map(\.id) == ids && controller.model.items.indices.map { controller.model.petalCenter($0) } == centers,
                "花瓣已展开时改设置及重新进入拖放区域，不改变顺序或角度")
         controller.hide()
-        controller.debugPresentMenuMode(urls: [png])
+        controller.showMenu(mode: .convert, urls: [png])
         expect(controller.model.items.first?.id == "f.image.webp", "新顺序在下次呼出时生效")
         let beforeMore = controller.debugMoreRequests
-        controller.debugClick(at: controller.model.items.count - 1)
-        controller.debugClick(at: 4)
+        controller.selectMenuItem(at: controller.model.items.count - 1)
+        controller.selectMenuItem(at: 4)
         expect(controller.debugMoreRequests == beforeMore + 1 && !controller.debugVisible, "更多菜单只分流一次并收起花瓣")
         controller.debugPresentDrag(urls: [png])
         let beforeApply = controller.debugApplyCount
@@ -85,7 +81,6 @@ enum FavoriteFormatsProbe {
             controller.hide()
         }
         expect((try? Data(contentsOf: png)) == before, "常用格式配置与状态回归不修改原件")
-        print("RESULT \(passed) passed, \(failed) failed")
-        return failed == 0 ? 0 : 1
+        return expect.finish()
     }
 }

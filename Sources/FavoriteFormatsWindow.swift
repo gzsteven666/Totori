@@ -3,16 +3,11 @@ import SwiftUI
 
 /// 常用花瓣的显式配置窗口；顺序只在用户点击上下移动时改变。
 @MainActor
-final class FavoriteFormatsWindow {
-    static let shared = FavoriteFormatsWindow()
-    private var panel: NSPanel?
-
-    func present() {
-        panel?.close()
-        let panel = PanelKit.make(title: "Totori · 常用格式花瓣", size: NSSize(width: 640, height: 700), content: FavoriteFormatsView())
-        panel.identifier = NSUserInterfaceItemIdentifier("totori.favorites")
-        self.panel = panel
-        PanelKit.present(panel)
+enum FavoriteFormatsWindow {
+    private static let panel = PanelKit()
+    static func present() {
+        panel.close()
+        panel.show("Totori · 常用格式花瓣", width: 640, height: 700, id: "totori.favorites", content: FavoriteFormatsView())
     }
 }
 
@@ -112,25 +107,20 @@ struct FavoriteFormatsView: View {
 @MainActor
 final class MoreFormatsWindow {
     static let shared = MoreFormatsWindow()
-    private var panel: NSPanel?
-    private(set) var debugRequestCount = 0
+    private let panel = PanelKit()
 
     func present(urls: [URL]) {
         guard let first = urls.first else { return }
         let formats = FormatCatalog.formats(for: FormatCatalog.kind(of: first), sources: urls)
         guard !formats.isEmpty else { return }
-        panel?.close()
-        debugRequestCount += 1
+        panel.close()
         let view = MoreFormatsView(urls: urls, formats: formats,
-                                   onCancel: { [weak self] in self?.panel?.close() },
+                                   onCancel: { [weak self] in self?.panel.close() },
                                    onConvert: { [weak self] format in
-            self?.panel?.close()
+            self?.panel.close()
             ConversionRunner.run(urls: urls, format: format)
         })
-        let panel = PanelKit.make(title: "Totori · 更多格式", size: NSSize(width: 450, height: 280), content: view)
-        panel.identifier = NSUserInterfaceItemIdentifier("totori.moreFormats")
-        self.panel = panel
-        PanelKit.present(panel)
+        panel.show("Totori · 更多格式", width: 450, height: 280, id: "totori.moreFormats", content: view)
     }
 }
 

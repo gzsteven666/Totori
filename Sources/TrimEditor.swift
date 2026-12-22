@@ -5,37 +5,16 @@ import AVFoundation
 /// 音视频修剪：拖两端选区间，导出一段。
 /// 对应原版 AudioTrimEditor / "Drag the ends to trim"。
 @MainActor
-final class TrimEditor {
-    static let shared = TrimEditor()
+enum TrimEditor {
+    private static let panel = PanelKit()
 
-    private var panel: NSPanel?
-
-    func present(url: URL) {
+    static func present(url: URL) {
         let model = TrimModel(url: url)
-        let content = TrimEditorView(
-            model: model,
-            onExport: { [weak self] in self?.export(model) },
-            onCancel: { [weak self] in self?.panel?.orderOut(nil) }
-        )
         model.load()
-        panel?.orderOut(nil)
-        let panel = PanelKit.make(title: "修剪 \(url.lastPathComponent)",
-                                  size: NSSize(width: 640, height: 460),
-                                  content: content)
-        self.panel = panel
-        PanelKit.present(panel)
-    }
-
-    private func export(_ model: TrimModel) {
-        do {
-            let output = try model.export()
-            panel?.orderOut(nil)
-            Feedback.success("已保存", outputs: [output], comparisons: [OutputComparison(source: model.url, output: output)])
-        } catch {
-            let alert = NSAlert()
-            alert.messageText = (error as? LocalizedError)?.errorDescription ?? "\(error)"
-            alert.runModal()
-        }
+        let content = TrimEditorView(model: model, onExport: {
+            Feedback.save(url, dismiss: panel.hide, write: model.export)
+        }, onCancel: panel.hide)
+        panel.show("修剪 \(url.lastPathComponent)", width: 640, height: 460, content: content)
     }
 }
 
@@ -43,18 +22,7 @@ final class TrimEditor {
 enum TrimExport {
     /// 按输出容器挑编码器：以前一律 H264/AAC 再套 .mp3/.wav/.webm，产物是空文件
     private static func codecArgs(for ext: String, isAudioOnly: Bool) -> [String] {
-        if isAudioOnly {
-            switch ext {
-            case "mp3":        return ["-c:a", "libmp3lame", "-b:a", "192k"]
-            case "wav":        return ["-c:a", "pcm_s16le"]
-            case "aiff", "aif": return ["-c:a", "pcm_s16be"]
-            case "flac":       return ["-c:a", "flac"]
-            case "ogg":        return ["-c:a", "libvorbis", "-q:a", "5"]
-            case "opus":       return ["-c:a", "libopus", "-b:a", "128k"]
-            case "wma":        return ["-c:a", "wmav2", "-b:a", "192k"]
-            default:           return ["-c:a", "aac", "-b:a", "192k"]
-            }
-        }
+        if isAudioOnly { return Engine.audioArguments(for: ext, trimming: true) }
         switch ext {
         case "webm":
             return ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-row-mt", "1",
@@ -125,14 +93,7 @@ enum TrimExport {
 
     /// WebM/MKV/AVI 这类容器 AVFoundation 读不出时长，优先用 ffprobe
     static func duration(_ url: URL) -> Double {
-        if let ffprobe = Shell.which("ffprobe"),
-           let result = try? Shell.run(ffprobe, ["-v", "error",
-                                                 "-show_entries", "format=duration",
-                                                 "-of", "default=nw=1:nk=1",
-                                                 url.path], captureOutput: true, timeout: 30),
-           result.status == 0,
-           let seconds = Double(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)),
-           seconds > 0 {
+        if let seconds = try? Engine.probeMedia(url, timeout: 30).duration, seconds.isFinite, seconds > 0 {
             return seconds
         }
         let value = DurationValue()
@@ -218,18 +179,12 @@ final class TrimModel: ObservableObject {
         try TrimExport.run(url: url, start: start, end: end, isAudioOnly: isAudioOnly)
     }
 
-    private func fileSize(_ url: URL) -> Int64 {
-        (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
-    }
 }
 
 struct TrimEditorView: View {
     @ObservedObject var model: TrimModel
     var onExport: () -> Void
     var onCancel: () -> Void
-
-    @AppStorage("totori.theme") private var themeRaw: String = FanTheme.forest.rawValue
-    private var theme: FanTheme { FanTheme(rawValue: themeRaw) ?? .forest }
 
     var body: some View {
         VStack(spacing: 14) {

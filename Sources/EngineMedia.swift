@@ -1,9 +1,5 @@
 import Foundation
-import CoreGraphics
-import CoreImage
 import ImageIO
-import UniformTypeIdentifiers
-import Darwin
 
 extension Engine {
     // MARK: 音视频
@@ -33,24 +29,34 @@ extension Engine {
         let duration = info.duration
         progress(0.02)
 
-        var args = ["-hide_banner", "-nostdin", "-y", "-i", source.path]
+        let ext = source.pathExtension.lowercased()
+        let (copy, copyAudio) = info.copyPlan(from: ext, to: format.ext, options: options)
+        var args = ["-hide_banner", "-nostdin", "-y"]
+        if !copy && info.useHardwareDecode(for: format.ext) { args += ["-hwaccel", "auto"] }
+        args += ["-i", source.path]
         args += streamMapping(for: format.ext)
 
         // GIF 动图转视频：H.264/HEVC/VP9 要求宽高为偶数、4:2:0 采样；透明处会变成黑底
-        if source.pathExtension.lowercased() == "gif", multi {
+        if ext == "gif", multi {
             args += ["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p"]
         }
 
-        let copy = info.canRemux(from: source.pathExtension.lowercased(), to: format.ext, options: options)
         switch format.ext {
-        case _ where copy:
-            args += ["-c:v", "copy", "-c:a", "copy"]
+        case "mp4", "mov", "hevc", "mkv":
+            let mov = format.ext == "mov"
+            if copy {
+                args += ["-c:v", "copy"]
+            } else if container == "mkv" {
+                args += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "\(options.videoCRF)"]
+            } else {
+                let hevc = format.ext == "hevc"
+                let rate = videoBitrate(options, probe: info, bitsPerPixel: hevc ? 0.06 : (mov ? 0.13 : 0.1),
+                                        fallback: hevc ? "4M" : (mov ? "8M" : "6M"))
+                args += hevc ? ["-c:v", "hevc_videotoolbox", "-tag:v", "hvc1"] : ["-c:v", "h264_videotoolbox"]
+                args += ["-b:v", rate]
+            }
+            args += copyAudio ? ["-c:a", "copy"] : ["-c:a", "aac", "-b:a", mov ? "192k" : "160k"]
             if container != "mkv" { args += ["-movflags", "+faststart"] }
-        case "hevc":
-            // hvc1 标签让 QuickTime / 照片 / iOS 能直接播放；码率按 H.264 的六成估算
-            args += ["-c:v", "hevc_videotoolbox", "-tag:v", "hvc1",
-                     "-b:v", videoBitrate(options, probe: info, bitsPerPixel: 0.06, fallback: "4M"),
-                     "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart"]
         case "prores":
             // ProRes 422（profile 2），音频用无损 PCM，方便剪辑软件直接用
             args += ["-c:v", "prores_videotoolbox", "-profile:v", "2", "-c:a", "pcm_s16le"]
@@ -58,14 +64,6 @@ extension Engine {
             // thumbnail 从开头 60 帧里挑最有代表性的一帧，避开黑屏片头。
             // 随包的精简版 ffmpeg 没有 PNG 编码器，所以先存一张 RGB 无损 TIFF（ImageIO 读不了 ffmpeg 默认的 YCbCr TIFF），再转成目标格式。
             args += ["-vf", "thumbnail=n=60", "-frames:v", "1", "-update", "1", "-c:v", "tiff", "-pix_fmt", "rgb24"]
-        case "mp4", "mov":
-            let mov = format.ext == "mov"
-            let rate = videoBitrate(options, probe: info, bitsPerPixel: mov ? 0.13 : 0.1, fallback: mov ? "8M" : "6M")
-            args += ["-c:v", "h264_videotoolbox", "-b:v", rate, "-c:a", "aac",
-                     "-b:a", mov ? "192k" : "160k", "-movflags", "+faststart"]
-        case "mkv":
-            args += ["-c:v", "libx264", "-preset", "veryfast",
-                     "-crf", "\(options.videoCRF)", "-c:a", "aac", "-b:a", "160k"]
         case "avi":
             args += ["-c:v", "mpeg4", "-qscale:v", "4", "-c:a", "libmp3lame", "-b:a", "192k"]
         case "wmv":
@@ -76,20 +74,8 @@ extension Engine {
         case "gif":
             args += ["-vf", "fps=12,scale=480:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse",
                      "-loop", "0"]
-        case "mp3":
-            args += ["-vn", "-c:a", "libmp3lame", "-b:a", "192k"]
-        case "m4a":
-            args += ["-vn", "-c:a", "aac", "-b:a", "192k"]
-        case "wav":
-            args += ["-vn", "-c:a", "pcm_s16le"]
-        case "flac":
-            args += ["-vn", "-c:a", "flac", "-compression_level", "5"]
-        case "aiff":
-            args += ["-vn", "-c:a", "pcm_s16be"]
-        case "ogg", "opus":
-            args += ["-vn", "-c:a", "libopus", "-b:a", "128k"]
-        case "wma":
-            args += ["-vn", "-c:a", "wmav2", "-b:a", "192k"]
+        case "mp3", "m4a", "wav", "flac", "aiff", "ogg", "opus", "wma":
+            args += ["-vn"] + audioArguments(for: format.ext, trimming: false)
         default:
             throw ConversionError.unsupported("暂不支持输出为 \(format.name)")
         }
@@ -118,7 +104,7 @@ extension Engine {
             }
         }
 
-        let result = try runMedia(args, proRes: format.ext == "prores", subtitles: subtitles, tail: tail,
+        let result = try runMedia(args + subtitles + tail,
                                   cleanup: { try? FileManager.default.removeItem(at: destination) }, run: run)
         if result.timedOut {
             try? FileManager.default.removeItem(at: destination)
@@ -129,7 +115,7 @@ extension Engine {
         }
         if multi {
             let saved = try probeMedia(output)
-            guard info.matchesTracks(saved, copied: copy) else {
+            guard info.matchesTracks(saved, copied: copy), !copyAudio || saved.audio == info.audio else {
                 throw ConversionError.failed("输出轨道校验失败，未发布文件。请尝试 MKV 或检查源文件")
             }
         }
@@ -150,16 +136,19 @@ extension Engine {
         }
     }
 
-    static func runMedia(_ arguments: [String], proRes: Bool, subtitles: [String], tail: [String],
-                         cleanup: () -> Void, run: ([String]) throws -> Shell.Result) rethrows -> Shell.Result {
-        let result = try run(arguments + subtitles + tail)
-        if proRes, !result.timedOut, result.status != 0 {
-            // 仅替换 ProRes 编码器。任何重试都保留全部字幕映射。
-            cleanup()
-            let args = arguments.map { $0 == "prores_videotoolbox" ? "prores_ks" : $0 }
-            return try run(args + subtitles + tail)
-        }
-        return result
+    /// 硬件失败最多重试一次。只改编解码器，保留映射、字幕和输出参数。
+    static func runMedia(_ arguments: [String], cleanup: () -> Void,
+                         run: ([String]) throws -> Shell.Result) rethrows -> Shell.Result {
+        let result = try run(arguments)
+        guard result.status != 0, !result.timedOut else { return result }
+        var fallback = arguments
+        if let i = fallback.firstIndex(of: "-hwaccel") {
+            fallback.removeSubrange(i...(i + 1))
+        } else if let i = fallback.firstIndex(of: "prores_videotoolbox") {
+            fallback[i] = "prores_ks"
+        } else { return result }
+        cleanup()
+        return try run(fallback)
     }
 
     static func mediaError(_ stderr: String, isCover: Bool) -> String {
@@ -181,26 +170,48 @@ extension Engine {
         try writeBitmap(image, to: destination, jpegQuality: 0.92)
     }
 
+    static func audioArguments(for ext: String, trimming: Bool) -> [String] {
+        switch ext {
+        case "mp3": return ["-c:a", "libmp3lame", "-b:a", "192k"]
+        case "wav": return ["-c:a", "pcm_s16le"]
+        case "aiff", "aif": return ["-c:a", "pcm_s16be"]
+        case "flac": return ["-c:a", "flac"] + (trimming ? [] : ["-compression_level", "5"])
+        case "ogg" where trimming: return ["-c:a", "libvorbis", "-q:a", "5"]
+        case "ogg", "opus": return ["-c:a", "libopus", "-b:a", "128k"]
+        case "wma": return ["-c:a", "wmav2", "-b:a", "192k"]
+        default: return ["-c:a", "aac", "-b:a", "192k"]
+        }
+    }
+
     /// ffprobe 读到的源文件信息；读不到的字段保持 nil / 0，调用方各自回退。
     struct MediaProbe: Equatable {
         var duration: Double = 0
+        var streamDuration: Double?
+        var rotation: Double = 0
         var width: Int?
         var height: Int?
         var fps: Double?
         var videoBitsPerSecond: Int?
         var inspected = false
         var videoCodec: String?
+        var pixelFormat: String?
+        var progressive = false
         var audio: [String] = []
         var subtitles: [String] = []
 
-        // 仅默认档、跨容器且编码兼容时复制。显式档位和同格式重编码保持原来的含义。
-        func canRemux(from source: String, to ext: String, options: CompressionOptions) -> Bool {
-            guard inspected, options.preset == nil, source != ext,
-                  ["mp4", "mov", "m4v", "mkv"].contains(source),
-                  ["mp4", "mov", "mkv"].contains(ext),
+        // 音频是否可复制只判定一次。兼容 MKV 的音轨即使画面重编码也可原样保留。
+        func copyPlan(from source: String, to ext: String, options: CompressionOptions) -> (video: Bool, audio: Bool) {
+            guard inspected, options.preset == nil, ["mp4", "mov", "m4v", "mkv"].contains(source),
+                  ["mp4", "mov", "hevc", "mkv"].contains(ext),
                   audio.allSatisfy({ $0 == "aac" || (ext == "mkv" && ["ac3","eac3","mp3","flac","opus","alac"].contains($0)) })
-            else { return false }
-            return videoCodec == "h264" || (ext == "mkv" && videoCodec == "hevc")
+            else { return (false, false) }
+            let compatible = videoCodec == "h264" || (ext == "mkv" && videoCodec == "hevc")
+            return (source != ext && ext != "hevc" && compatible, !audio.isEmpty)
+        }
+
+        func useHardwareDecode(for ext: String) -> Bool {
+            guard ext == "mkv", duration >= 60, pixelFormat == "yuv420p", progressive else { return false }
+            return videoCodec == "hevc" || (videoCodec == "h264" && (height ?? 0) >= 1080)
         }
 
         func matchesTracks(_ saved: MediaProbe, copied: Bool) -> Bool {
@@ -211,15 +222,16 @@ extension Engine {
         }
     }
 
-    static func probeMedia(_ url: URL) throws -> MediaProbe {
+    static func probeMedia(_ url: URL, timeout: TimeInterval = 0) throws -> MediaProbe {
         guard let ffprobe = Shell.which("ffprobe") else { return MediaProbe() }
         do {
             let result = try Shell.run(ffprobe, [
                 "-v", "error",
-                "-show_entries", "stream=codec_type,codec_name,width,height,r_frame_rate,bit_rate:" +
+                "-show_entries", "stream=codec_type,codec_name,pix_fmt,field_order,width,height,r_frame_rate,bit_rate,duration:" +
+                    "stream_tags=rotate:stream_side_data=rotation:" +
                     "stream_disposition=attached_pic,timed_thumbnails,still_image:format=duration",
                 "-of", "json", url.path,
-            ], captureOutput: true)
+            ], captureOutput: true, timeout: timeout)
             guard result.status == 0 else { return MediaProbe() }
             return parseProbe(json: result.stdout)
         } catch is CancellationError {
@@ -235,10 +247,14 @@ extension Engine {
         guard let root = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] else {
             return probe
         }
-        if let format = root["format"] as? [String: Any], let text = format["duration"] as? String {
-            probe.duration = Double(text) ?? 0
+        func number(_ raw: Any?) -> Double? {
+            (raw as? NSNumber)?.doubleValue ?? (raw as? String).flatMap(Double.init)
         }
+        let format = root["format"] as? [String: Any]
+        probe.duration = number(format?["duration"]) ?? 0
         guard let streams = root["streams"] as? [[String: Any]], !streams.isEmpty else { return probe }
+        probe.streamDuration = streams.compactMap { number($0["duration"]) }
+            .filter { $0.isFinite && $0 > 0 && $0 < Double(Int.max / 2) }.max()
         probe.inspected = true
         func codecs(_ type: String) -> [String] {
             streams.filter { $0["codec_type"] as? String == type }.map { $0["codec_name"] as? String ?? "unknown" }
@@ -253,6 +269,11 @@ extension Engine {
             return ["attached_pic", "timed_thumbnails", "still_image"].allSatisfy { (flags[$0] ?? 0) == 0 }
         }) {
             probe.videoCodec = stream["codec_name"] as? String ?? "unknown"
+            let tags = stream["tags"] as? [String: Any]
+            let sideData = stream["side_data_list"] as? [[String: Any]] ?? []
+            probe.rotation = sideData.compactMap { number($0["rotation"]) }.first ?? number(tags?["rotate"]) ?? 0
+            probe.pixelFormat = stream["pix_fmt"] as? String
+            probe.progressive = stream["field_order"] as? String == "progressive"
             probe.width = stream["width"] as? Int
             probe.height = stream["height"] as? Int
             if let rate = stream["r_frame_rate"] as? String {
@@ -307,7 +328,7 @@ extension Engine {
     static func videoBitrate(_ options: CompressionOptions, probe: MediaProbe,
                                      bitsPerPixel: Double, fallback: String) -> String {
         // 用户明确选了档位就按档位；否则按源视频规格自适应
-        if options.preset != nil { return options.videoBitrate(fallback: fallback) }
+        if let rate = options.videoBitrate { return rate }
         guard let w = probe.width, let h = probe.height, w > 0, h > 0 else { return fallback }
         let bits = adaptiveVideoBitrate(width: w, height: h, fps: probe.fps,
                                         sourceBitsPerSecond: probe.videoBitsPerSecond,
