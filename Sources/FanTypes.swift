@@ -23,50 +23,40 @@ enum FanTheme: String, CaseIterable, Identifiable {
 
     var tint: Color {
         switch self {
-        case .forest: return Palette.brand
+        case .forest, .beach: return Palette.brand
         case .haze: return Color(red: 0.38, green: 0.74, blue: 0.95)
         case .aqua: return Color(red: 0.24, green: 0.60, blue: 1.00)
         case .mint: return Color(red: 0.16, green: 0.86, blue: 0.62)
-        case .beach: return Palette.brand
         }
     }
 
     /// 玻璃体渐变（品牌玻璃材质），与用于文字/选中的 tint 分开
     var glassTop: Color {
         switch self {
-        case .forest: return Palette.glassTop
+        case .forest, .beach: return Palette.glassTop
         case .haze: return Color(red: 0.85, green: 0.96, blue: 1.00)
         case .aqua: return Color(red: 0.55, green: 0.86, blue: 1.00)
         case .mint: return Color(red: 0.58, green: 0.98, blue: 0.72)
-        case .beach: return Palette.glassTop
         }
     }
 
     var glassBottom: Color {
         switch self {
-        case .forest: return Palette.glassBottom
+        case .forest, .beach: return Palette.glassBottom
         case .haze: return Color(red: 0.56, green: 0.80, blue: 0.88)
-        case .aqua: return Color(red: 0.24, green: 0.60, blue: 1.00)
-        case .mint: return Color(red: 0.16, green: 0.86, blue: 0.62)
-        case .beach: return Palette.glassBottom
+        case .aqua, .mint: return tint
         }
     }
 
     /// 浅色玻璃上用的文字色
     var ink: Color {
         switch self {
-        case .forest: return Palette.textPrimary
+        case .forest, .beach: return Palette.textPrimary
         case .haze: return Color(red: 0.06, green: 0.26, blue: 0.40)
         case .aqua: return Color(red: 0.05, green: 0.18, blue: 0.34)
         case .mint: return Color(red: 0.04, green: 0.26, blue: 0.20)
-        case .beach: return Palette.textPrimary
         }
     }
-
-    /// 选中花瓣的实心填充（强调色到悬停色）与其上的前景，所有主题共用，和主窗口按钮同一套取色。
-    var hotTop: Color { Palette.brand }
-    var hotBottom: Color { Palette.brandHover }
-    var hotInk: Color { Palette.onAccent }
 
     /// 冥滩主题固定深色外观，并显示 BT 手印
     var isBeach: Bool { self == .beach }

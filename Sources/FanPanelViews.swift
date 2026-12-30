@@ -5,7 +5,11 @@ import SwiftUI
 
 final class DropHostingView<Content: View>: NSHostingView<Content> {
     var onHoverPoint: ((NSPoint) -> Void)?
-    var onDropFiles: (([URL], NSPoint) -> Void)?
+    // 每次呼出需重新接到 draggingEntered，旧拖动的结束通知不能落到新菜单。
+    private var sequence: Int?
+    var onDropFiles: (([URL], NSPoint) -> Void)? {
+        didSet { sequence = nil }
+    }
     var onDragEnterFiles: (([URL]) -> Void)?
     var onExit: (() -> Void)?
     var onClickPoint: ((NSPoint) -> Void)?
@@ -18,8 +22,8 @@ final class DropHostingView<Content: View>: NSHostingView<Content> {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func fileURLs(_ sender: NSDraggingInfo) -> [URL] {
-        (sender.draggingPasteboard.readObjects(
+    func fileURLs(_ board: NSPasteboard) -> [URL] {
+        (board.readObjects(
             forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]
         ) as? [URL]) ?? []
@@ -30,13 +34,16 @@ final class DropHostingView<Content: View>: NSHostingView<Content> {
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        let urls = fileURLs(sender)
+        guard onDropFiles != nil else { return [] }
+        sequence = sender.draggingSequenceNumber
+        let urls = fileURLs(sender.draggingPasteboard)
         if !urls.isEmpty { onDragEnterFiles?(urls) }
         onHoverPoint?(convert(sender.draggingLocation, from: nil))
         return .copy
     }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard sequence == sender.draggingSequenceNumber else { return [] }
         let local = convert(sender.draggingLocation, from: nil)
         onHoverPoint?(local)
         if !loggedUpdate {
@@ -46,15 +53,22 @@ final class DropHostingView<Content: View>: NSHostingView<Content> {
         return .copy
     }
 
-    var loggedUpdate = false
+    private var loggedUpdate = false
 
-    override func draggingExited(_ sender: NSDraggingInfo?) { onExit?() }
-    override func draggingEnded(_ sender: NSDraggingInfo) { onExit?() }
+    override func draggingExited(_ sender: NSDraggingInfo?) {
+        guard let sequence, sender == nil || sequence == sender?.draggingSequenceNumber else { return }
+        self.sequence = nil
+        onExit?()
+    }
+
+    override func draggingEnded(_ sender: NSDraggingInfo) { draggingExited(sender) }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        let urls = fileURLs(sender)
+        guard sequence == sender.draggingSequenceNumber, let onDropFiles else { return false }
+        sequence = nil
+        let urls = fileURLs(sender.draggingPasteboard)
         guard !urls.isEmpty else { return false }
-        onDropFiles?(urls, convert(sender.draggingLocation, from: nil))
+        onDropFiles(urls, convert(sender.draggingLocation, from: nil))
         return true
     }
 }

@@ -36,9 +36,9 @@ struct FanView: View {
                                value: isHot)
                     .animation(.easeOut(duration: 0.12), value: hasHot)
             }
-            if let point = model.pointerPoint, model.pointerAngle != nil {
-                draggedChip(at: point)
-                if theme.isBeach { btHand(at: point) } else if PawAssets.open != nil { pawView(at: point) }
+            if let pointer = model.pointer {
+                draggedChip(at: pointer.point)
+                hand(at: pointer.point, angle: pointer.angle)
             }
             if let index = model.highlighted, model.items.indices.contains(index) {
                 selectionCaption(model.items[index])
@@ -164,67 +164,42 @@ struct FanView: View {
             .position(position)
     }
 
-    /// 替换龙猫小手：一只 BT 手印跟着指针，选中花瓣时“按”下去
-    private func btHand(at point: CGPoint) -> some View {
-        let angle = model.pointerAngle ?? -Double.pi / 2
-        let dir = CGVector(dx: cos(angle), dy: sin(angle))
-        let base = CGPoint(x: point.x - dir.dx * 34, y: point.y - dir.dy * 34)
+    /// 两套素材共用朝向与抓取时间，冥滩手印按下时缩小，森林小爪则伸向卡片。
+    private func hand(at point: CGPoint, angle: Double) -> some View {
+        let beach = theme.isBeach
         let phase = model.pawPhase
-        let press: CGFloat = Palette.reduceMotion ? 0 : (phase == .grasp ? 6 : (phase == .pull ? 4 : -3))
-        return BTHandprint(seed: 7, gravity: .radians(angle + .pi / 2))
-            .frame(width: 38, height: 60)
-            .rotationEffect(.radians(angle + .pi / 2))
-            .scaleEffect(phase == .grasp ? 0.86 : (phase == .pull ? 0.92 : 1))
-            .offset(x: dir.dx * press, y: dir.dy * press)
-            .position(base)
-            .opacity(phase == .idle ? 0 : 0.95)
-            .allowsHitTesting(false)
-            .animation(Palette.reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.22, dampingFraction: 0.6),
-                       value: phase)
-    }
-
-    /// 唯一一只轻量小手：从环内伸向卡片，爪尖压在卡片边缘
-    @ViewBuilder
-    private func pawView(at point: CGPoint) -> some View {
-        let angle = model.pointerAngle ?? -Double.pi / 2
+        let rotation = Angle.radians(angle + .pi / 2)
+        let distance: CGFloat = beach ? 34 : 36
         let dir = CGVector(dx: cos(angle), dy: sin(angle))
-        // 爪子挂在卡片内侧（靠圆心那侧），爪尖朝卡片
-        let base = CGPoint(x: point.x - dir.dx * 36, y: point.y - dir.dy * 36)
-
-        let phase = model.pawPhase
-        // 合拢时朝卡片再凑近一点，爪尖压住卡片边缘
-        let moving: CGFloat = {
-            guard !Palette.reduceMotion else { return 0 }
-            switch phase {
-            case .reach: return -4
-            case .grasp: return 5
-            case .pull:  return 3
-            default:     return 0
-            }
-        }()
-        let image = (phase == .grasp || phase == .pull) ? PawAssets.grasp : PawAssets.open
-
-        let scale: CGFloat = 1.0
-        let idleOpacity: Double = 0.9
-
-        if let image {
-            Image(nsImage: image)
-                .resizable()
-                .interpolation(.high)
-                .frame(width: 44 * scale, height: 56 * scale)
-                .rotationEffect(.radians(angle + .pi / 2))
-                .scaleEffect(phase == .grasp ? 1.14 : (phase == .pull ? 1.08 : 1))
-                .offset(x: dir.dx * moving, y: dir.dy * moving)
-                .position(base)
-                .opacity(phase == .idle ? 0 : idleOpacity)
-                .scaleEffect(phase == .idle ? 0.55 : 1)
-                .shadow(color: .black.opacity(phase == .idle ? 0.10 : 0.16), radius: 2, y: 1)
-                .allowsHitTesting(false)          // 不接收输入，避免和 Finder 拖放抢事件
-                .animation(Palette.reduceMotion
-                           ? .easeOut(duration: 0.12)
-                           : .spring(response: 0.24, dampingFraction: 0.72),
-                           value: phase)
+        let pose: (press: CGFloat, scale: CGFloat) = switch phase {
+        case .idle: (beach ? -3 : 0, 1)
+        case .reach: (beach ? -3 : -4, 1)
+        case .grasp: beach ? (6, 0.86) : (5, 1.14)
+        case .pull: beach ? (4, 0.92) : (3, 1.08)
         }
+        let press = Palette.reduceMotion ? 0 : pose.press
+        let spring = Animation.spring(response: beach ? 0.22 : 0.24, dampingFraction: beach ? 0.60 : 0.72)
+        return Group {
+            if beach {
+                BTHandprint(seed: 7, gravity: rotation)
+                    .frame(width: 38, height: 60)
+            } else if let open = PawAssets.open,
+                      let image = (phase == .grasp || phase == .pull) ? PawAssets.grasp : open {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 44, height: 56)
+            }
+        }
+        .rotationEffect(rotation)
+        .scaleEffect(pose.scale)
+        .offset(x: dir.dx * press, y: dir.dy * press)
+        .position(x: point.x - dir.dx * distance, y: point.y - dir.dy * distance)
+        .opacity(phase == .idle ? 0 : (beach ? 0.95 : 0.90))
+        .scaleEffect(!beach && phase == .idle ? 0.55 : 1)
+        .shadow(color: beach ? .clear : .black.opacity(phase == .idle ? 0.10 : 0.16), radius: 2, y: 1)
+        .allowsHitTesting(false)
+        .animation(Palette.reduceMotion ? .easeOut(duration: 0.12) : spring, value: phase)
     }
 
     private var readingPill: some View {
@@ -306,10 +281,29 @@ struct FanView: View {
         .position(model.center)
     }
 
-    /// 水滴凝胶：高透明 + 顶部反光 + 白边
-    /// 按标题算一个稳定的种子（`hashValue` 每次启动都不同），同一片花瓣的气泡位置保持不变。
-    private static func gelSeed(_ title: String) -> UInt64 {
-        title.unicodeScalars.reduce(5381) { ($0 &* 33) &+ UInt64($1.value) }
+    /// 同一标题的气泡位置跨启动保持一致。冥滩的滴痕画在文字框下方。
+    private func material(title: String, hot: Bool) -> some View {
+        let seed = title.unicodeScalars.reduce(UInt64(5381)) { ($0 &* 33) &+ UInt64($1.value) }
+        let drip = theme.isBeach ? model.petalHeight * 0.62 : 0
+        let size = CGSize(width: model.petalWidth, height: model.petalHeight + drip)
+        let ratio = model.petalHeight / size.height
+        return ZStack {
+            GelPetalCache.view(theme: theme, title: title, hot: hot, dark: colorScheme == .dark, size: size) {
+                if theme.isBeach {
+                    TarPetal(seed: seed, hot: hot, bodyRatio: ratio)
+                } else {
+                    GelSurface(shape: Capsule(),
+                               tint: hot ? Palette.brand : theme.glassBottom,
+                               edge: hot ? Palette.brandHover : theme.tint,
+                               seed: seed, density: hot ? 1.25 : 1)
+                }
+            }
+            if hot && theme.isBeach {
+                TarStirring(seed: seed, bodyRatio: ratio, since: hotSince, fixedTime: model.debugStirringTime)
+                    .frame(width: size.width, height: size.height)
+            }
+        }
+        .offset(y: drip / 2)
     }
 
     private func petal(item: FanItem, hot: Bool) -> some View {
@@ -320,7 +314,7 @@ struct FanView: View {
                     .font(.system(size: 11.5, weight: theme.isBeach ? .light : .medium))
                     // 冥滩：图标用灰白细线，不再用金色；金色只留给少数强调
                     .foregroundStyle(theme.isBeach ? Color.white.opacity(hot ? 0.9 : 0.5)
-                                     : (hot ? theme.hotInk : Palette.brand))
+                                     : (hot ? Palette.onAccent : Palette.brand))
                     .frame(width: 13)
             }
             Text(item.title)
@@ -329,7 +323,7 @@ struct FanView: View {
                 .tracking(theme.isBeach ? 0.8 : 0)
                 // 未选中用深森林字；选中后底色换成实心强调色，字色跟着换成强调色上的前景
                 .foregroundStyle(theme.isBeach ? Color.white.opacity(hot ? 0.97 : 0.72)
-                                 : (hot ? theme.hotInk : Palette.textPrimary))
+                                 : (hot ? Palette.onAccent : Palette.textPrimary))
                 .lineLimit(1)
                 // “封面JPG”这类较长的名字在小花瓣里缩一点字号，不截断
                 .minimumScaleFactor(0.65)
@@ -337,39 +331,7 @@ struct FanView: View {
         }
         .padding(.horizontal, 9)
         .frame(width: model.petalWidth, height: model.petalHeight)
-        .background(
-            // 材质在拖动中不变，预先画成位图缓存，否则 drawingGroup 每帧都要重画几十个气泡或曲线
-            Group {
-                if theme.isBeach {
-                    // 冥滩：一坨不规则的焦油，底部往下滴；滴痕画在花瓣下方，不占文字位置
-                    let drip = model.petalHeight * 0.62
-                    let ratio = model.petalHeight / (model.petalHeight + drip)
-                    ZStack {
-                        GelPetalCache.view(theme: theme, title: item.title, hot: hot, dark: colorScheme == .dark,
-                                           size: CGSize(width: model.petalWidth, height: model.petalHeight + drip)) {
-                            TarPetal(seed: Self.gelSeed(item.title), hot: hot, bodyRatio: ratio)
-                        }
-                        // 选中：焦油表面荡开涟漪、偶尔冒泡（只在被选中的这片上动，其余保持静止的缓存图）
-                        if hot {
-                            TarStirring(seed: Self.gelSeed(item.title), bodyRatio: ratio, since: hotSince,
-                                        fixedTime: model.debugStirringTime)
-                                .frame(width: model.petalWidth, height: model.petalHeight + drip)
-                        }
-                    }
-                    .offset(y: drip / 2)
-                } else {
-                    // 凝胶花瓣：半透明胶体里悬着细小气泡；选中时胶体换成更浓的强调色
-                    GelPetalCache.view(theme: theme, title: item.title, hot: hot, dark: colorScheme == .dark,
-                                       size: CGSize(width: model.petalWidth, height: model.petalHeight)) {
-                        GelSurface(shape: Capsule(),
-                                   tint: hot ? theme.hotTop : theme.glassBottom,
-                                   edge: hot ? theme.hotBottom : theme.tint,
-                                   seed: Self.gelSeed(item.title),
-                                   density: hot ? 1.25 : 1)
-                    }
-                }
-            }
-        )
+        .background(material(title: item.title, hot: hot))
     }
 }
 

@@ -72,6 +72,48 @@ enum FanSafetyProbe {
         controller.selectMenuItem(at: 1)
         controller.selectMenuItem(at: 1)
         expect(controller.debugApplyCount == beforeMenu + 1 && !controller.debugVisible, "菜单入口仍执行一次并收起")
+
+        // 覆盖五种结束事件，迟到的 AppKit 回调不能触发下一轮。
+        enum End: CaseIterable { case escape, enter, keypad, fallback, drop }
+        for end in End.allCases {
+            SimulatedDrag.begin([file])
+            controller.debugPresentDrag(urls: [file])
+            let host = NSApp.windows.compactMap { $0 as? FanPanel }.first(where: \.isVisible)?
+                .contentView?.subviews.compactMap { $0 as? DropHostingView<FanView> }.first
+            guard let drop = host?.onDropFiles else {
+                expect(false, "找不到花瓣拖放入口")
+                break
+            }
+            let target = controller.model.petalCenter(0)
+            controller.debugKey(124)
+            let count = controller.debugApplyCount
+            switch end {
+            case .escape: controller.debugKey(53)
+            case .enter: controller.debugKey(36)
+            case .keypad: controller.debugKey(76)
+            case .fallback: controller.tick(buttonDown: false, modifiers: FanModifiers(), at: point)
+            case .drop: drop([file], target)
+            }
+            let expected = count + (end == .escape ? 0 : 1)
+            expect(!controller.debugVisible && controller.debugApplyCount == expected, "\(end) 结束手势")
+            if end == .escape || end == .enter || end == .keypad {
+                for dx in [0, 20, 40] {
+                    controller.tick(buttonDown: true, modifiers: FanModifiers(shift: true),
+                                    at: NSPoint(x: point.x + CGFloat(dx), y: point.y))
+                }
+                expect(!controller.debugVisible, "\(end) 后继续按住鼠标不能重新呼出")
+            }
+            drop([file], target)
+            controller.debugKey(36)
+            controller.tick(buttonDown: false, modifiers: FanModifiers(), at: point)
+            expect(controller.debugApplyCount == expected, "\(end) 后重复投递不再执行")
+            controller.showMenu(mode: .convert, urls: [file])
+            drop([file], target)
+            expect(controller.debugVisible && controller.debugApplyCount == expected, "\(end) 的旧回调不干扰新菜单")
+            controller.hide()
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        expect(!controller.model.appeared, "已排队入场的旧动画不能复活关闭的花瓣")
         return expect.finish()
     }
 }

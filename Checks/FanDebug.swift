@@ -1,38 +1,44 @@
 import AppKit
 import AVFoundation
 import ImageIO
+import SwiftUI
+
+private func runFanProbe(_ body: @escaping @MainActor () -> Void) -> Int32 {
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    DispatchQueue.main.async { body() }
+    app.run()
+    return 0
+}
+
+private func fanSample(_ ext: String) -> URL {
+    let url = ProbeFixtures.work.appendingPathComponent("xj-fan-sample.\(ext)")
+    if !FileManager.default.fileExists(atPath: url.path) {
+        FileManager.default.createFile(atPath: url.path, contents: Data())
+    }
+    return url
+}
 
 /// `--show-fan`：无界面验证三种滚轮的几何与命中测试
 enum FanDebug {
     static func run() -> Int32 {
-        let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
-
-        var samples: [URL] = []
-        for name in ["/tmp/xj-fan-sample.png", "/tmp/xj-fan-sample.mp4", "/tmp/xj-fan-sample.docx"] {
-            let url = URL(fileURLWithPath: name)
-            if !FileManager.default.fileExists(atPath: url.path) {
-                FileManager.default.createFile(atPath: url.path, contents: Data())
-            }
-            samples.append(url)
-        }
-
-        DispatchQueue.main.async {
+        let samples = ["png", "mp4", "docx"].map(fanSample)
+        return runFanProbe {
             var allOK = true
             print("== 滚轮自检 ==")
             for mode in FanMode.allCases {
                 for (index, sample) in samples.enumerated() where index == 0 || mode == .convert {
-                FanController.shared.showForDebug(mode: mode, urls: [sample])
-                let model = FanController.shared.model
-                let count = model.items.count
-                let ok = model.items.indices.filter {
-                    model.petalIndex(at: model.petalCenter($0)) == $0
-                }.count
-                allOK = allOK && (ok == count) && count > 0
-                print(String(format: "  %-8@ %@ %-14@ 项=%d 命中=%d",
-                             mode.title as NSString, mode.keyHint as NSString,
-                             sample.lastPathComponent as NSString, count, ok))
-                FanController.shared.hide()
+                    FanController.shared.showForDebug(mode: mode, urls: [sample])
+                    let model = FanController.shared.model
+                    let count = model.items.count
+                    let ok = model.items.indices.filter {
+                        model.petalIndex(at: model.petalCenter($0)) == $0
+                    }.count
+                    allOK = allOK && (ok == count) && count > 0
+                    print(String(format: "  %-8@ %@ %-14@ 项=%d 命中=%d",
+                                 mode.title as NSString, mode.keyHint as NSString,
+                                 sample.lastPathComponent as NSString, count, ok))
+                    FanController.shared.hide()
                 }
             }
             print(allOK ? "结果：三种滚轮几何 OK ✅" : "结果：几何失败 ❌")
@@ -41,8 +47,6 @@ enum FanDebug {
                 exit(allOK ? 0 : 1)
             }
         }
-        app.run()
-        return 0
     }
 }
 
@@ -51,15 +55,8 @@ enum FanDebug {
 enum MenuModeProbe {
     @MainActor
     static func run() -> Int32 {
-        let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
-        var failures: [String] = []
-        func expect(_ ok: Bool, _ label: String) {
-            if !ok { failures.append(label) }
-            print("  \(ok ? "✓" : "✕") \(label)")
-        }
-
-        DispatchQueue.main.async {
+        let expect = ProbeReport(title: "菜单呈现")
+        return runFanProbe {
             // 两个独立窗口反复重开，只能各保留一个可见实例。
             let panels: [(String, () -> Void)] = [
                 ("totori.recentTasks", RecentTasksWindow.present),
@@ -68,11 +65,11 @@ enum MenuModeProbe {
             for _ in 0..<2 {
                 for (_, show) in panels { show() }
                 for (id, _) in panels {
-                    let visible = app.windows.filter { $0.identifier?.rawValue == id && $0.isVisible }
+                    let visible = NSApp.windows.filter { $0.identifier?.rawValue == id && $0.isVisible }
                     expect(visible.count == 1 && visible.first?.contentView != nil, "重复打开面板 \(id)")
                 }
             }
-            for window in app.windows where panels.contains(where: { $0.0 == window.identifier?.rawValue }) {
+            for window in NSApp.windows where panels.contains(where: { $0.0 == window.identifier?.rawValue }) {
                 window.close()
             }
 
@@ -125,11 +122,8 @@ enum MenuModeProbe {
             expect(controller.debugApplyCount == beforeDrag + 1, "真实拖拽松手执行一次")
             expect(!controller.debugVisible, "拖拽执行后收起")
 
-            print(failures.isEmpty ? "结果：菜单呈现 OK ✅" : "结果：\(failures.count) 项失败 ❌")
-            exit(failures.isEmpty ? 0 : 1)
+            exit(expect.finish())
         }
-        app.run()
-        return 0
     }
 }
 
@@ -243,16 +237,8 @@ enum AcceptanceProbe {
 enum PawTickProbe {
     @MainActor
     static func run() -> Int32 {
-        let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
-
-        var failures: [String] = []
-        func expect(_ condition: Bool, _ label: String) {
-            if !condition { failures.append(label) }
-            print("  \(condition ? "✓" : "✕") \(label)")
-        }
-
-        DispatchQueue.main.async {
+        let expect = ProbeReport(title: "持续轮询")
+        return runFanProbe {
             print("== 小手持续轮询自检（25ms tick，模拟真实拖动）==")
             let model = FanModel()
             let items = FormatCatalog.formats(for: .media).map { FanItem.format($0) }
@@ -264,7 +250,7 @@ enum PawTickProbe {
             var ticks = 0
             let timer = Timer.scheduledTimer(withTimeInterval: 0.025, repeats: true) { _ in
                 ticks += 1
-                MainActor.assumeIsolated { model.updatePointer(point) }
+                MainActor.assumeIsolated { _ = model.updatePointer(point) }
             }
             RunLoop.main.add(timer, forMode: .common)
 
@@ -279,22 +265,19 @@ enum PawTickProbe {
 
                     // 换目标，持续轮询下也要重新走一轮
                     model.highlighted = 3
+                    expect(model.pawPhase == .reach, "换目标后重新开始序列")
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                        expect(model.pawPhase != .pull || model.highlighted == 3,
-                               "换目标后重新开始序列")
+                        expect(model.pawPhase == .grasp, "换目标后持续轮询仍可合拢")
                         timer.invalidate()
                         model.highlighted = nil
                         model.updatePointer(model.center)
                         expect(model.pawPhase == .idle, "回中心 → 收回")
 
-                        print(failures.isEmpty ? "结果：持续轮询 OK ✅" : "结果：\(failures.count) 项失败 ❌")
-                        exit(failures.isEmpty ? 0 : 1)
+                        exit(expect.finish())
                     }
                 }
             }
         }
-        app.run()
-        return 0
     }
 }
 
@@ -303,9 +286,7 @@ enum PawTickProbe {
 enum FanLevelProbe {
     @MainActor
     static func run() -> Int32 {
-        let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
-        DispatchQueue.main.async {
+        return runFanProbe {
             print("== 轮盘层级自检 ==")
             let dragLevel = Int(CGWindowLevelForKey(.draggingWindow))
             print("  系统拖影层 = \(dragLevel)")
@@ -314,8 +295,6 @@ enum FanLevelProbe {
             print(ok ? "结果：轮盘在文件拖影之上 ✅" : "结果：层级不够 ❌")
             exit(ok ? 0 : 1)
         }
-        app.run()
-        return 0
     }
 }
 
@@ -324,16 +303,8 @@ enum FanLevelProbe {
 enum PawProbe {
     @MainActor
     static func run() -> Int32 {
-        let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
-
-        var failures: [String] = []
-        func expect(_ condition: Bool, _ label: String) {
-            if !condition { failures.append(label) }
-            print("  \(condition ? "✓" : "✕") \(label)")
-        }
-
-        DispatchQueue.main.async {
+        let expect = ProbeReport(title: "小手")
+        return runFanProbe {
             print("== 小手自检 ==")
             expect(PawAssets.open != nil, "张开素材可加载")
             expect(PawAssets.grasp != nil, "合拢素材可加载")
@@ -368,13 +339,10 @@ enum PawProbe {
                     model.updatePointer(model.center)
                     expect(model.pawPhase == .idle && model.pointerAngle == nil, "回中心 → 爪子收回")
 
-                    print(failures.isEmpty ? "结果：小手 OK ✅" : "结果：\(failures.count) 项失败 ❌")
-                    exit(failures.isEmpty ? 0 : 1)
+                    exit(expect.finish())
                 }
             }
         }
-        app.run()
-        return 0
     }
 }
 
@@ -383,13 +351,10 @@ enum PawProbe {
 enum ThemeProbe {
     @MainActor
     static func run() -> Int32 {
-        let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
-
         var averages: [(FanTheme, (Double, Double, Double))] = []
         let previous = UserDefaults.standard.string(forKey: "totori.theme")
 
-        DispatchQueue.main.async {
+        return runFanProbe {
             for theme in FanTheme.allCases {
                 UserDefaults.standard.set(theme.rawValue, forKey: "totori.theme")
                 let renderer = ImageRenderer(content:
@@ -422,8 +387,6 @@ enum ThemeProbe {
             print(ok ? "结果：三个主题渲染结果不同 ✅" : "结果：主题切换没有视觉差异 ❌")
             exit(ok ? 0 : 1)
         }
-        app.run()
-        return 0
     }
 
     private static func averageColor(of image: CGImage) -> (Double, Double, Double) {
@@ -670,14 +633,9 @@ enum ShelfProbe {
 enum FanAnimProbe {
     @MainActor
     static func run() -> Int32 {
-        let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
-        let sample = URL(fileURLWithPath: "/tmp/xj-fan-sample.mp4")
-        if !FileManager.default.fileExists(atPath: sample.path) {
-            FileManager.default.createFile(atPath: sample.path, contents: Data())
-        }
+        let sample = fanSample("mp4")
 
-        DispatchQueue.main.async {
+        return runFanProbe {
             FanController.shared.presentForProbe(urls: [sample], mode: .tools)
             let start = Date()
 
@@ -703,8 +661,6 @@ enum FanAnimProbe {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { report("t160ms") }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.40) { report("t400ms"); exit(0) }
         }
-        app.run()
-        return 0
     }
 }
 
@@ -717,13 +673,12 @@ enum FanSimulation {
         app.setActivationPolicy(.accessory)
 
         // 让文件类型可识别，便于算出花瓣数
-        let sample = URL(fileURLWithPath: "/tmp/xj-fan-sample.mp4")
-        if !FileManager.default.fileExists(atPath: sample.path) {
-            FileManager.default.createFile(atPath: sample.path, contents: Data())
-        }
+        let sample = fanSample("mp4")
 
-        var failures: [String] = []
+        let expect = ProbeReport(title: "状态机")
         let c = FanController.shared
+        c.debugSuppressActions = true
+        defer { c.debugSuppressActions = false }
         let base = NSPoint(x: 600, y: 400)
 
         /// 用当前键位映射构造修饰键，避免测试和配置脱节
@@ -739,16 +694,6 @@ enum FanSimulation {
         }
         let toolsKey = KeyMap.primaryKey(for: .tools).symbol
         let convertKey = KeyMap.primaryKey(for: .convert).symbol
-
-        func expect(_ condition: Bool, _ label: String) {
-            if !condition { failures.append(label) }
-            print("  \(condition ? "✓" : "✕") \(label)")
-        }
-
-        func fail(_ label: String) {
-            failures.append(label)
-            print("  ✕ \(label)")
-        }
 
         print("== 状态机自检 ==")
 
@@ -802,7 +747,7 @@ enum FanSimulation {
             expect(abs(center.x - base.x) < 1 && abs(center.y - base.y) < 1,
                    "环完全没有移动")
         } else {
-            fail("没有轮心")
+            expect(false, "没有轮心")
         }
         expect(c.debugHighlighted != nil, "拖到环外也按方向选中花瓣")
 
@@ -815,8 +760,6 @@ enum FanSimulation {
         expect(!c.debugVisible, "中心松手 → 取消并收起")
 
         // 9. 拖放事件丢失时的兜底：松手仍然要执行
-        c.debugSuppressActions = true
-        c.debugSetURLs([sample])
         c.tick(buttonDown: true, modifiers: mods(.tools), at: base)
         c.tick(buttonDown: true, modifiers: mods(.tools), at: NSPoint(x: base.x + 40, y: base.y))
         if let center = c.debugWheelCenter {
@@ -826,7 +769,6 @@ enum FanSimulation {
         let before = c.debugApplyCount
         idle(FanModifiers())
         expect(c.debugApplyCount == before + 1, "没有收到 drop 也能执行（兜底）")
-        c.debugSuppressActions = false
 
         // 10. 鼠标移动不足 6pt：不该出轮
         c.tick(buttonDown: true, modifiers: FanModifiers(shift: true), at: NSPoint(x: base.x + 3, y: base.y + 2))
@@ -842,8 +784,7 @@ enum FanSimulation {
         RunLoop.main.run(until: Date().addingTimeInterval(0.5))
         expect(model.bloom == 1, "重启后的入场动画正常走完")
 
-        print(failures.isEmpty ? "结果：状态机 OK ✅" : "结果：\(failures.count) 项失败 ❌")
-        return failures.isEmpty ? 0 : 1
+        return expect.finish()
     }
 }
 
@@ -852,16 +793,9 @@ enum FanSimulation {
 enum FanCapture {
     @MainActor
     static func run(outputPath: String) -> Int32 {
-        let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
-        let sample = URL(fileURLWithPath: "/tmp/xj-fan-sample.mp4")
-        if !FileManager.default.fileExists(atPath: sample.path) {
-            FileManager.default.createFile(atPath: sample.path, contents: Data())
-        }
-        DispatchQueue.main.async {
+        let sample = fanSample("mp4")
+        return runFanProbe {
             FanController.shared.showForDebug(mode: .convert, urls: [sample])
-            FanController.shared.model.appeared = true
-            FanController.shared.model.bloom = 1
             // `--hold 秒数`：把轮盘留在屏幕上（鼠标处），用系统截图检查真实的玻璃效果。
             // 离屏 cacheDisplay 画不出系统玻璃和背后桌面的折射。
             if let index = CommandLine.arguments.firstIndex(of: "--hold") {
@@ -876,37 +810,22 @@ enum FanCapture {
                 exit(ok ? 0 : 1)
             }
         }
-        app.run()
-        return 0
     }
 }
 
 // MARK: - 离屏渲染（无屏幕权限也能检查外观）
 
-import SwiftUI
-
 enum FanRender {
     @MainActor
     static func run(outputPath: String) -> Int32 {
-        let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
-
-        let sample = URL(fileURLWithPath: "/tmp/xj-fan-sample.mp4")
-        if !FileManager.default.fileExists(atPath: sample.path) {
-            FileManager.default.createFile(atPath: sample.path, contents: Data())
-        }
-
-        var failed = false
-        DispatchQueue.main.async {
+        return runFanProbe {
             let model = FanController.shared.model
-            model.apply(mode: .convert,
-                        items: FormatCatalog.formats(for: .media).map { .format($0) },
-                        fileCount: 1)
-            model.appeared = true
+            model.configure(mode: .convert,
+                            items: FormatCatalog.formats(for: .media).map { .format($0) },
+                            fileCount: 1)
             model.bloom = 1          // 离屏渲染没有 runloop 跑定时器，直接给终态
             model.highlighted = 0
-            model.pointerAngle = -Double.pi / 2
-            model.pointerPoint = CGPoint(x: model.center.x, y: model.center.y - model.radius + 60)
+            model.updatePointer(CGPoint(x: model.center.x, y: model.center.y - model.radius + 60))
             model.fileIcon = NSWorkspace.shared.icon(forFile: NSTemporaryDirectory())
             model.fileLabel = "HEIC"
             model.pawPhase = .grasp  // 静态展示"抓住"这一帧
@@ -925,17 +844,12 @@ enum FanRender {
             )
             renderer.scale = 2
 
-            if let image = renderer.cgImage {
-                let url = URL(fileURLWithPath: outputPath)
-                if let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) {
-                    CGImageDestinationAddImage(dest, image, nil)
-                    if !CGImageDestinationFinalize(dest) { failed = true }
-                } else { failed = true }
-            } else { failed = true }
-
-            exit(failed ? 1 : 0)
+            let url = URL(fileURLWithPath: outputPath)
+            guard let image = renderer.cgImage,
+                  let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil)
+            else { exit(1) }
+            CGImageDestinationAddImage(dest, image, nil)
+            exit(CGImageDestinationFinalize(dest) ? 0 : 1)
         }
-        app.run()
-        return 0
     }
 }

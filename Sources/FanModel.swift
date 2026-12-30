@@ -22,107 +22,66 @@ final class FanModel: ObservableObject {
 
     // 龙猫小手：静止 → 探出 → 合拢 → 轻带
     enum PawPhase: Equatable { case idle, reach, grasp, pull }
-    /// 爪子指向：拖动中才存在；nil = 收回到环里不可见
-    @Published var pointerAngle: Double?
-    /// 指针位置（view 坐标），用来放我们自己的小卡片
-    @Published var pointerPoint: CGPoint?
+    /// 位置和方向属于同一次取样。中心死区没有指针，也不选中花瓣。
+    @Published private(set) var pointer: (point: CGPoint, angle: Double)?
+    var pointerAngle: Double? { pointer?.angle }
     /// 被拖文件的图标（来自控制器）
     @Published var fileIcon: NSImage?
     @Published var fileLabel: String = ""
     @Published var pawPhase: PawPhase = .idle
-    var pawWork: [DispatchWorkItem] = []
-    var pawTarget: Int?
-    var pawScheduled = false
+    private var pawWork: [DispatchWorkItem] = []
+    private var pawTarget: Int?
 
-    func cancelPaw() {
+    @discardableResult
+    func updatePointer(_ point: CGPoint) -> Int? {
+        guard let angle = direction(at: point) else {
+            if pointer != nil {
+                pointer = nil
+                drivePaw()
+            }
+            return nil
+        }
+        if pointer?.point != point {
+            pointer = (point, angle)
+            drivePaw()
+        }
+        return petalIndex(angle: angle)
+    }
+
+    /// 25ms 轮询不能重排同一目标的 60ms 合拢和 200ms 轻带。
+    private func drivePaw() {
+        let target = pointer == nil ? nil : highlighted
+        let phase: PawPhase = pointer == nil ? .idle : .reach
+        guard target != pawTarget || (target == nil && pawPhase != phase) else { return }
         pawWork.forEach { $0.cancel() }
         pawWork.removeAll()
-    }
-
-    func after(_ seconds: Double, _ block: @escaping () -> Void) {
-        let work = DispatchWorkItem(block: block)
-        pawWork.append(work)
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
-    }
-
-    /// 拖动位置驱动：只有一只爪子，跟着指针绕环绕
-    func updatePointer(_ point: CGPoint) {
-        let dx = point.x - center.x
-        let dy = point.y - center.y
-        let distance = sqrt(dx * dx + dy * dy)
-        // 回到中心死区 = 取消，爪子收回
-        if distance < petalHeight * 0.75 {
-            if pointerAngle != nil {
-                pointerAngle = nil
-                pointerPoint = nil
-                drivePaw()          // 进死区也要收爪子，不能停在 reach
-            }
-            return
-        }
-        pointerAngle = atan2(dy, dx)
-        pointerPoint = point
-        drivePaw()                  // 内部幂等：同目标的序列不会被重排
-    }
-
-    /// 只在视觉层：无目标时张开跟随，有目标时合拢再轻带；从不触发真实转换
-    func drivePaw() {
-        guard pointerAngle != nil else {
-            cancelPaw()
-            pawScheduled = false
-            pawTarget = nil
-            pawPhase = .idle
-            return
-        }
-        guard let target = highlighted else {
-            if pawTarget != nil || pawScheduled || pawPhase != .reach {
-                cancelPaw()
-                pawScheduled = false
-                pawTarget = nil
-                pawPhase = .reach      // 拖动中但还没对上花瓣：张开跟随
-            }
-            return
-        }
-
-        // 25ms 一次的轮询会反复进来；同一目标已经在跑或已停在 pull，就不要再重排计时器，
-        // 否则 60ms 的 grasp 永远等不到。（真实拖动时的稳定复现点）
-        if pawTarget == target {
-            if pawScheduled || pawPhase == .pull { return }
-        }
-
-        cancelPaw()
         pawTarget = target
-        pawScheduled = true
-        pawPhase = .reach
-        after(0.06) { [weak self] in
-            guard let self, self.highlighted == target else { return }
-            self.pawPhase = .grasp
-        }
-        after(0.20) { [weak self] in
-            guard let self, self.highlighted == target else { return }
-            self.pawPhase = .pull
-            self.pawScheduled = false
+        pawPhase = phase
+        guard let target else { return }
+        for (delay, next) in [(0.06, PawPhase.grasp), (0.20, .pull)] {
+            let work = DispatchWorkItem { [weak self] in
+                guard self?.pawTarget == target else { return }
+                self?.pawPhase = next
+            }
+            pawWork.append(work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
         }
     }
 
-    func resetPaw() {
-        cancelPaw()
-        pawScheduled = false
-        pawTarget = nil
-        pawPhase = .idle
-        pointerAngle = nil
-        pointerPoint = nil
+    private func resetPaw() {
+        pointer = nil
+        highlighted = nil
     }
+
     @Published var fileCount: Int = 0
     @Published private(set) var impactSources: [FileMetadataSnapshot] = []
-    var impactTask: Task<Void, Never>?
-    var impactRequest = UUID()
+    private var impactTask: Task<Void, Never>?
 
     func loadImpactSources(_ urls: [URL]) {
         clearImpactSources()
-        let request = impactRequest
         impactTask = Task { [weak self] in
             let values = await ConversionImpact.read(urls)
-            guard !Task.isCancelled, let self, self.impactRequest == request else { return }
+            guard !Task.isCancelled, let self else { return }
             self.impactSources = values
             self.impactTask = nil
         }
@@ -131,7 +90,6 @@ final class FanModel: ObservableObject {
     func clearImpactSources() {
         impactTask?.cancel()
         impactTask = nil
-        impactRequest = UUID()
         impactSources = []
     }
 
@@ -168,14 +126,20 @@ final class FanModel: ObservableObject {
     /// 未选中花瓣在有选中项时稍微退后，让被选中的那片自然“浮”出来。
     static let dimmedScale: CGFloat = 0.97
 
+    /// 同一轮每帧要取多次半径。只缓存最近一组，花瓣数或系统减弱动态效果变化时重算。
+    private static var lastRadius: (count: Int, scale: CGFloat, radius: CGFloat)?
+
     static func radiusFor(items count: Int) -> CGFloat {
         guard count > 1 else { return 140 }
-        let size = petalSize(count)
         let scale = hoverScale(forCount: count)
+        if let lastRadius, lastRadius.count == count, lastRadius.scale == scale { return lastRadius.radius }
+        let size = petalSize(count)
         // 水平矩形，给其中一片选中放大留出间距。
         let radius = FavoritePreviewGeometry.minimumRadius(count: count, width: size.width * (1 + scale) / 2,
                                                           height: size.height * (1 + scale) / 2)
-        return ceil(max(140, radius))
+        let result = ceil(max(140, radius))
+        lastRadius = (count, scale, result)
+        return result
     }
 
     var canvas: CGFloat { (radius + petalWidth * 0.74) * 2 }
@@ -186,17 +150,18 @@ final class FanModel: ObservableObject {
         self.mode = mode
         self.items = items
         self.fileCount = fileCount
-        self.highlighted = nil
-        self.appeared = true
+        appeared = true
         resetPaw()
     }
 
-    var bloomTimer: Timer?
+    private var bloomTimer: Timer?
 
-    /// 内容恒定可见；入场由 CA 层 + 花瓣时间轴共同负责
-    func playEntrance() {
-        appeared = true
-        runBloom()
+    func dismiss() {
+        resetPaw()
+        clearImpactSources()
+        bloomTimer?.invalidate()
+        bloomTimer = nil
+        appeared = false
     }
 
     /// 0 → 1 的时间轴，60Hz，约 0.45 秒；每片花瓣按 index 错开
@@ -233,24 +198,28 @@ final class FanModel: ObservableObject {
     /// 兼容旧调用
     func apply(mode: FanMode, items: [FanItem], fileCount: Int) {
         configure(mode: mode, items: items, fileCount: fileCount)
-        playEntrance()
+        runBloom()
     }
 
     func petalCenter(_ index: Int) -> CGPoint {
         FavoritePreviewGeometry.point(index: index, count: items.count, radius: radius, center: center)
     }
 
+    private func direction(at point: CGPoint) -> Double? {
+        let origin = center
+        let dx = point.x - origin.x
+        let dy = point.y - origin.y
+        return hypot(dx, dy) < petalHeight * 0.75 ? nil : atan2(dy, dx)
+    }
+
     func petalIndex(at point: CGPoint) -> Int? {
+        direction(at: point).flatMap(petalIndex(angle:))
+    }
+
+    // 超出环也照样按方向选中。
+    private func petalIndex(angle direction: Double) -> Int? {
         guard !items.isEmpty else { return nil }
-        let dx = point.x - center.x
-        let dy = point.y - center.y
-        let distance = sqrt(dx * dx + dy * dy)
-        // 中心死区：回中就是「什么都不选」，不是保持上一次的选择
-        if distance < petalHeight * 0.75 { return nil }
-        // 超出环也照样按方向选中：环固定不动，手可以拖很远
-
-
-        var angle = atan2(dy, dx) + Double.pi / 2
+        var angle = direction + Double.pi / 2
         if angle < 0 { angle += 2 * Double.pi }
         let step = 2 * Double.pi / Double(items.count)
         return Int((angle / step).rounded()) % items.count
