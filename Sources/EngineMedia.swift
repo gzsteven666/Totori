@@ -18,14 +18,8 @@ extension Engine {
 
         let info = try probeMedia(source)
         let container = format.outputExtension
-        let multi = ["mp4", "mov", "mkv", "webm"].contains(container)
-        let subtitles = subtitleArguments(container: container, codecs: info.subtitles)
-        if multi {
-            guard info.inspected else { throw ConversionError.failed("无法检查源文件轨道，请检查 ffprobe 或源文件") }
-            guard subtitles.count == info.subtitles.count * 4 else {
-                throw ConversionError.unsupported("目标容器无法保留全部字幕，请改用 MKV")
-            }
-        }
+        let multi = multiTrackContainers.contains(container)
+        let subtitles = multi ? try info.subtitleMapping(container) : []
         let duration = info.duration
         progress(0.02)
 
@@ -47,7 +41,7 @@ extension Engine {
             if copy.video {
                 args += ["-c:v", "copy"]
             } else if container == "mkv" {
-                args += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "\(options.videoCRF)"]
+                args += videoArguments(for: container, crf: options.videoCRF)
             } else {
                 let hevc = format.ext == "hevc"
                 let rate = videoBitrate(options, probe: info, bitsPerPixel: hevc ? 0.06 : (mov ? 0.13 : 0.1),
@@ -67,13 +61,8 @@ extension Engine {
             // thumbnail 从开头 60 帧里挑最有代表性的一帧，避开黑屏片头。
             // 随包的精简版 ffmpeg 没有 PNG 编码器，所以先存一张 RGB 无损 TIFF（ImageIO 读不了 ffmpeg 默认的 YCbCr TIFF），再转成目标格式。
             args += ["-vf", "thumbnail=n=60", "-frames:v", "1", "-update", "1", "-c:v", "tiff", "-pix_fmt", "rgb24"]
-        case "avi":
-            args += ["-c:v", "mpeg4", "-qscale:v", "4", "-c:a", "libmp3lame", "-b:a", "192k"]
-        case "wmv":
-            args += ["-c:v", "wmv2", "-b:v", "4M", "-c:a", "wmav2", "-b:a", "192k"]
-        case "webm":
-            args += ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-row-mt", "1",
-                     "-c:a", "libopus", "-b:a", "128k"]
+        case "avi", "wmv", "webm":
+            args += videoArguments(for: format.ext)
         case "gif":
             args += ["-vf", "fps=12,scale=480:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse",
                      "-loop", "0"]
@@ -125,6 +114,25 @@ extension Engine {
         if isCover { try writeCoverFrame(frame, to: destination) }
         progress(1.0)
     }
+
+    /// 按输出容器挑编码器：以前一律 H264/AAC 再套 .mp3/.wav/.webm，产物是空文件
+    static func videoArguments(for ext: String, trimming: Bool = false, crf: Int = 22) -> [String] {
+        switch ext {
+        case "webm":
+            return ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-row-mt", "1",
+                    "-c:a", "libopus", "-b:a", "128k"]
+        case "wmv":
+            return ["-c:v", "wmv2", "-b:v", trimming ? "3M" : "4M",
+                    "-c:a", "wmav2", "-b:a", trimming ? "160k" : "192k"]
+        case "avi":
+            return ["-c:v", "mpeg4", "-qscale:v", "4", "-c:a", "libmp3lame", "-b:a", "192k"]
+        default:
+            let video = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "\(crf)"]
+            return video + (trimming ? ["-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart"] : [])
+        }
+    }
+
+    static let multiTrackContainers: Set<String> = ["mp4", "mov", "mkv", "webm"]
 
     static func streamMapping(for ext: String) -> [String] {
         switch ext {
@@ -206,6 +214,15 @@ extension Engine {
         var progressive = false
         var audio: [String] = []
         var subtitles: [String] = []
+
+        func subtitleMapping(_ container: String) throws -> [String] {
+            guard inspected else { throw ConversionError.failed("无法检查源文件轨道，请检查 ffprobe 或源文件") }
+            let args = Engine.subtitleArguments(container: container, codecs: subtitles)
+            guard args.count == subtitles.count * 4 else {
+                throw ConversionError.unsupported("目标容器无法保留全部字幕，请改用 MKV")
+            }
+            return args
+        }
 
         func copyPlan(from source: String, to ext: String, options: CompressionOptions) -> CopyPlan {
             let mkv = ext == "mkv"

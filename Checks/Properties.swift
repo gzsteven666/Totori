@@ -19,6 +19,7 @@ enum Properties {
         try pages(root)
         documents(root)
         try edits(root)
+        try trimTracks(root)
         interaction()
         geometry()
         try spreadsheets(root)
@@ -141,6 +142,46 @@ enum Properties {
             precondition(original == unchanged)
         }
         print("PASS image crop, redaction and source preservation")
+    }
+
+    // 非空片段、跨左/右边界、整个片段没有字幕事件。独立读取产物，不用待测解析器自验。
+    static func trimTracks(_ root: URL) throws {
+        guard let ffmpeg = Shell.which("ffmpeg"), let probe = Shell.which("ffprobe") else {
+            print("SKIP trim tracks (ffmpeg/ffprobe unavailable)")
+            return
+        }
+        let caption = root.appendingPathComponent("trim.srt")
+        try "1\n00:00:01,000 --> 00:00:03,000\n双语字幕\n".write(to: caption, atomically: true, encoding: .utf8)
+        let input = root.appendingPathComponent("双轨.mkv")
+        let make = try Shell.run(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "testsrc=size=160x96:rate=24",
+            "-f", "lavfi", "-i", "sine=frequency=440", "-f", "lavfi", "-i", "sine=frequency=770",
+            "-i", caption.path, "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s", "-map", "3:s",
+            "-t", "5", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", "-c:s", "srt",
+            "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=jpn",
+            "-metadata:s:s:0", "language=eng", "-metadata:s:s:1", "language=jpn", input.path])
+        guard make.status == 0 else { throw ConversionError.failed(make.stderr) }
+        let original = try Data(contentsOf: input)
+        for start in [0.25, 1.5, 2.5, 3.5] {
+            let out = try TrimExport.run(url: input, start: start, end: start + 1.25, isAudioOnly: false)
+            let track = try Shell.run(probe, ["-v","error","-show_entries","stream=codec_type:stream_tags=language",
+                "-of","csv=p=0",out.path], captureOutput: true)
+            let rows = track.stdout.split(separator: "\n").filter { !$0.hasPrefix("video") }
+            guard rows == ["audio,eng","audio,jpn","subtitle,eng","subtitle,jpn"] else {
+                throw ConversionError.failed("修剪后语言或轨道丢失 \(rows)")
+            }
+            for i in 0...1 {
+                let time = try Shell.run(probe, ["-v","error","-select_streams","s:\(i)","-show_entries",
+                    "packet=pts_time,duration_time","-of","csv=p=0",out.path], captureOutput: true)
+                let got = time.stdout.split { $0 == "," || $0 == "\n" }.compactMap { Double($0) }
+                let t = max(0, 1 - start), length = min(1.25, 3 - start) - t
+                guard time.status == 0, length <= 0 ? got.isEmpty :
+                    (got.count == 2 && abs(got[0] - t) < 0.05 && abs(got[1] - length) < 0.05) else {
+                    throw ConversionError.failed("字幕时间 start=\(start) track=\(i) actual=\(got)")
+                }
+            }
+        }
+        guard try Data(contentsOf: input) == original else { throw ConversionError.failed("源片被改动") }
+        print("PASS trim tracks")
     }
 
     static func remux() {

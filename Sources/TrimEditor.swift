@@ -5,23 +5,6 @@ import os
 
 /// 与界面解耦的导出实现，方便自检直接调用
 enum TrimExport {
-    /// 按输出容器挑编码器：以前一律 H264/AAC 再套 .mp3/.wav/.webm，产物是空文件
-    private static func codecArgs(for ext: String, isAudioOnly: Bool) -> [String] {
-        if isAudioOnly { return ["-vn"] + Engine.audioArguments(for: ext, trimming: true) }
-        switch ext {
-        case "webm":
-            return ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-row-mt", "1",
-                    "-c:a", "libopus", "-b:a", "128k"]
-        case "wmv":
-            return ["-c:v", "wmv2", "-b:v", "3M", "-c:a", "wmav2", "-b:a", "160k"]
-        case "avi":
-            return ["-c:v", "mpeg4", "-q:v", "4", "-c:a", "libmp3lame", "-b:a", "192k"]
-        default:
-            return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
-                    "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart"]
-        }
-    }
-
     /// 精确修剪：始终重编码（流拷贝只能切在关键帧上）
     static func run(url: URL, start: Double, end: Double, isAudioOnly: Bool) throws -> URL {
         let wanted = end - start
@@ -33,7 +16,22 @@ enum TrimExport {
 
         let input = ["-i", url.path]
         let seek = ["-ss", String(format: "%.3f", start)]
-        let output = ["-t", String(format: "%.3f", wanted)] + codecArgs(for: ext, isAudioOnly: isAudioOnly)
+        let durationText = String(format: "%.3f", wanted)
+        let container = ext == "m4v" ? "mp4" : ext
+        let multi = !isAudioOnly && Engine.multiTrackContainers.contains(container)
+        let info = multi ? try Engine.probeMedia(url, timeout: 30) : nil
+        var output = ["-t", durationText]
+        if let info {
+            output += Engine.streamMapping(for: container) + (try info.subtitleMapping(container))
+            if !info.subtitles.isEmpty {
+                // 只裁字幕包的时间，不改正文。去掉片段前已结束的字幕，求余下事件与片段的交集。
+                let filter = #"noise=amount=0:drop=lte(pts+duration\,0),setts=pts=max(0\,PTS):dts=max(0\,DTS)"#
+                    + #":duration=max(0\,min(PTS+DURATION\,\#(durationText)/TB)-max(0\,PTS))"#
+                output += ["-bsf:s", filter]
+            }
+        }
+        output += isAudioOnly ? ["-vn"] + Engine.audioArguments(for: ext, trimming: true)
+                              : Engine.videoArguments(for: ext, trimming: true)
         let failure = "导出失败：\(ext.uppercased()) 容器无法用当前编码器写出"
 
         func encode(_ source: [String]) throws -> Double {
@@ -43,7 +41,12 @@ enum TrimExport {
                 let reason = result.stderr.isEmpty ? "ffmpeg 退出码 \(result.status)" : String(result.stderr.suffix(240))
                 throw ConversionError.failed("\(failure)（\(reason)）")
             }
-            return duration(destination)
+            guard let info else { return duration(destination) }
+            let saved = try Engine.probeMedia(destination, timeout: 30)
+            guard info.matchesTracks(saved, copied: Engine.CopyPlan()) else {
+                throw ConversionError.failed("修剪后轨道不完整，已停止导出")
+            }
+            return saved.duration
         }
 
         do {
