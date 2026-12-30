@@ -121,7 +121,7 @@ struct ComparisonView: View {
             }
         }
         .controlSize(.small)
-        .disabled(!model.hasImagePair)
+        .disabled(model.loading)
     }
 
     var batchNavigation: some View {
@@ -172,6 +172,7 @@ struct ComparisonView: View {
             Text(model.fit ? "适应窗口" : "\(Int((model.zoom * 100).rounded()))%")
                 .font(.system(size: Palette.TypeSize.caption)).monospacedDigit().frame(width: 58, alignment: .leading)
         }
+        .disabled(!model.hasImagePair)
     }
 
     var holdCluster: some View {
@@ -184,6 +185,7 @@ struct ComparisonView: View {
             .accessibilityIdentifier("comparison.lockOriginal")
             .help("锁定后持续显示原图，切换图片时保留；再点一次恢复对比")
         }
+        .disabled(!model.hasImagePair)
     }
 
     /// 一切正常时不提示；只有分界不可用、文件读不到这类需要解释的情形才出声。

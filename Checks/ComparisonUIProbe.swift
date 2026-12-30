@@ -231,6 +231,27 @@ enum ComparisonUIProbe {
             }
         }
 
+        // 键盘事件只发送给离屏窗口，覆盖工具栏的实际禁用状态。
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 520),
+                              styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let pairs = (0..<3).map { OutputComparison(source: source, output: tmp.appendingPathComponent("out-\($0).png")) }
+        for direction in [-1, 1] {
+            let batch = ComparisonModel(pairs: pairs, selectedOutput: pairs[1].output)
+            batch.debugSetImages(source: image, output: nil, sourceSize: (120, 80), outputSize: (120, 80))
+            window.contentView = NSHostingView(rootView: ComparisonView(model: batch, quickLook: { _ in }))
+            window.contentView?.layoutSubtreeIfNeeded()
+            let arrow = direction == 1 ? "\u{f703}" : "\u{f702}"
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .option],
+                                         timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                         characters: arrow, charactersIgnoringModifiers: arrow,
+                                         isARepeat: false, keyCode: direction == 1 ? 124 : 123)
+            expect(event.map(window.performKeyEquivalent(with:)) == true && batch.selectedIndex == 1 + direction,
+                   "预览失败时仍可通过 ⌥⌘\(direction == 1 ? "→" : "←") 切换到相邻图片")
+            batch.cancel()
+        }
         return expect.finish()
     }
 }
