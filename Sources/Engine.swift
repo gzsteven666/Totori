@@ -154,7 +154,7 @@ enum Engine {
         while true {
             let child = directory.appendingPathComponent("\(base) \(index)\(ext)", isDirectory: folder)
             if try accept(child) {
-                workspace?.hint.withLock { $0 = (name, index + 1, FileMetadataKey(directory)) }
+                workspace?.hint.withLock { [index] in $0 = (name, index + 1, FileMetadataKey(directory)) }
                 return child
             }
             index += 1
