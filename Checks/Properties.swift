@@ -365,7 +365,7 @@ enum Properties {
                 if value == 1 { cancel.cancel() }
             })
         let leftover = try fm.contentsOfDirectory(atPath: interruptedDir.path)
-        precondition(leftover.isEmpty)
+        guard leftover.isEmpty else { throw ConversionError.failed("取消后残留文件 \(leftover)") }
         precondition(interrupted.count == inputs.count && interrupted.allSatisfy { $0.outcome == .cancelled && $0.output == nil })
         let compressed = ConversionService.batch(inputs, format: format, options: .make(.balanced),
                                                   cancellation: ConversionCancellation(), compress: true)
@@ -375,7 +375,7 @@ enum Properties {
         })
         let current = try inputs.map { try Data(contentsOf: $0) }
         precondition(current == original)
-        // 独占的图片暂存文件和需要临时输入链接的无后缀图片都应完整清理。
+        // 常规输入和需要临时输入链接的无后缀图片都应完整清理。
         let broken = root.appendingPathComponent("损坏.png")
         try Data("broken".utf8).write(to: broken, options: .withoutOverwriting)
         let noExtension = root.appendingPathComponent("原图")
