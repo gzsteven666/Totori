@@ -22,28 +22,19 @@ extension Engine {
             throw ConversionError.failed("无法读取图片")
         }
         // 按最大尺寸取一张已摆正方向的图，后面各尺寸都从它缩小
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: sizes.max()!,
-        ]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(input, 0, options as CFDictionary) else {
+        guard let image = downscaled(input, maxSide: CGFloat(sizes.max()!)) else {
             throw ConversionError.failed("无法读取图片")
         }
-        let type = (ext == "ico" ? "com.microsoft.ico" : "com.apple.icns") as CFString
-        guard let output = CGImageDestinationCreateWithURL(destination as CFURL, type, sizes.count, nil) else {
-            throw ConversionError.failed("系统不支持写出 \(ext.uppercased())")
-        }
-        for (index, size) in sizes.enumerated() {
-            try ConversionCancellation.current?.check()
-            guard let square = squareIcon(image, size: size) else {
-                throw ConversionError.failed("生成 \(size)×\(size) 图标失败")
+        let type = ext == "ico" ? "com.microsoft.ico" : "com.apple.icns"
+        try writeFrames(to: destination, type: type, count: sizes.count) { output in
+            for (index, size) in sizes.enumerated() {
+                try ConversionCancellation.current?.check()
+                guard let square = squareIcon(image, size: size) else {
+                    throw ConversionError.failed("生成 \(size)×\(size) 图标失败")
+                }
+                CGImageDestinationAddImage(output, square, nil)
+                progress(0.05 + 0.85 * Double(index + 1) / Double(sizes.count))
             }
-            CGImageDestinationAddImage(output, square, nil)
-            progress(0.05 + 0.85 * Double(index + 1) / Double(sizes.count))
-        }
-        guard CGImageDestinationFinalize(output) else {
-            throw ConversionError.failed("写出 \(ext.uppercased()) 失败")
         }
         progress(1)
     }

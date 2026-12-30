@@ -65,6 +65,14 @@ enum Properties {
         for ext in ["jpg","png","avif","jp2","webp","bmp","gif"] {
             precondition(FormatCatalog.outputs(for: urls[0]).contains { $0.ext == ext } == FormatCatalog.canWriteImage(ext))
         }
+        let audio = ["mp3", "m4a", "wav", "flac", "aiff", "ogg", "opus", "wma"]
+        for ext in FormatCatalog.audioExts {
+            let src = root.appendingPathComponent("录音.\(ext)")
+            precondition(FormatCatalog.outputs(for: src).map(\.ext) == audio)
+        }
+        for format in FormatCatalog.medias {
+            precondition((FanItem.symbol(for: format) == "music.note") == audio.contains(format.ext))
+        }
         let header = urls[18]
         for (magic, ext) in [("%PDF","pdf"),("GIF8","gif"),("fLaC","flac"),("OggS","ogg")] {
             for length in 0...35 {

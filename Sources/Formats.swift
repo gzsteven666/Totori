@@ -6,25 +6,18 @@ import UniformTypeIdentifiers
 enum FileKind: String, CaseIterable {
     case image, document, media, archive, unknown
 
-    var title: String {
+    private var label: (title: String, symbol: String) {
         switch self {
-        case .image:    return "图片"
-        case .document: return "文档"
-        case .media:    return "音视频"
-        case .archive:  return "压缩包"
-        case .unknown:  return "未知"
+        case .image: return ("图片", "photo")
+        case .document: return ("文档", "doc.text")
+        case .media: return ("音视频", "waveform")
+        case .archive: return ("压缩包", "archivebox")
+        case .unknown: return ("未知", "questionmark.square.dashed")
         }
     }
 
-    var symbol: String {
-        switch self {
-        case .image:    return "photo"
-        case .document: return "doc.text"
-        case .media:    return "waveform"
-        case .archive:  return "archivebox"
-        case .unknown:  return "questionmark.square.dashed"
-        }
-    }
+    var title: String { label.title }
+    var symbol: String { label.symbol }
 }
 
 /// 一种可选的输出格式。
@@ -106,7 +99,7 @@ enum FormatCatalog {
 
     static let medias: [OutputFormat] = [
         .init(ext: "mp4",  name: "MP4",   kind: .media, hint: "H.264，兼容时直接换封装"),
-        // ext 只是格式的标识，实际扩展名见 actualExtension
+        // ext 只是格式的标识，实际扩展名见 outputExtension
         .init(ext: "hevc", name: "HEVC", kind: .media, hint: "MP4 · H.265 硬编，同画质体积约小一半"),
         .init(ext: "mov",  name: "MOV",   kind: .media, hint: "苹果封装，兼容时直接复制"),
         .init(ext: "prores", name: "ProRes", kind: .media, hint: "MOV · ProRes 422，适合剪辑，体积大"),
@@ -128,8 +121,9 @@ enum FormatCatalog {
         .init(ext: "jpg",  name: "封面JPG", kind: .media, hint: "截取一帧代表画面"),
     ]
 
-    /// 只给有画面的视频：音频文件转不出
-    static let videoOnlyMediaExts: Set<String> = ["mp4", "hevc", "mov", "prores", "mkv", "webm", "avi", "wmv", "gif", "png", "jpg"]
+    /// 输入还可以是 AAC、CAF 等格式。输出只取编码器实际提供的子集，顺序以格式目录为准。
+    private static let audioOutputs = medias.filter { audioExts.contains($0.ext) }
+    static let audioOutputExts = Set(audioOutputs.map(\.ext))
 
     static let archives: [OutputFormat] = [
         .init(ext: "extract", name: "解压", kind: .archive, hint: "解出到同名文件夹；单个压缩文件直接还原"),
@@ -164,20 +158,25 @@ enum FormatCatalog {
     private static let writableImageTypes: Set<String> =
         Set((CGImageDestinationCopyTypeIdentifiers() as? [String]) ?? [])
 
-    /// 当前系统的 ImageIO 能否编码该图片格式。AVIF、JPEG 2000 等是否可写取决于系统版本与硬件
-    /// （例如 GitHub 托管的 macOS 虚拟机就不能编码 AVIF），不可写时不提供，避免必然失败。
-    /// WebP 由内置 cwebp 编码，不受 ImageIO 限制。
-    static func canWriteImage(_ ext: String) -> Bool {
-        let identifier: String
+    /// 格式菜单和实际写入必须选择同一个编码器。系统版本会影响 AVIF 和 JPEG 2000 的可用性。
+    static func imageIdentifier(_ ext: String) -> String? {
         switch ext {
-        case "webp": return true
-        case "avif": identifier = "public.avif"
-        case "jp2":  identifier = "public.jpeg-2000"
-        default:
-            guard let type = UTType(filenameExtension: ext) else { return true }
-            identifier = type.identifier
+        case "avif": return "public.avif"
+        case "jp2": return "public.jpeg-2000"
+        case "jpg", "jpeg": return UTType.jpeg.identifier
+        case "heic": return UTType.heic.identifier
+        case "tiff": return UTType.tiff.identifier
+        case "png": return UTType.png.identifier
+        case "bmp": return UTType.bmp.identifier
+        case "gif": return UTType.gif.identifier
+        case "pdf": return UTType.pdf.identifier
+        default: return UTType(filenameExtension: ext)?.identifier
         }
-        return writableImageTypes.contains(identifier)
+    }
+
+    static func canWriteImage(_ ext: String) -> Bool {
+        guard ext != "webp", let type = imageIdentifier(ext) else { return true }
+        return writableImageTypes.contains(type)
     }
 
     /// 单个输入文件实际能产出的格式，顺序同目录。
@@ -201,11 +200,9 @@ enum FormatCatalog {
             if ext == "pdf" {
                 // LibreOffice 只能把 PDF 当绘图打开，只有 HTML 能导；文字和逐页图片由系统 PDF 渲染完成
                 candidates = documents.filter { ["html", "txt", "png", "jpg"].contains($0.ext) }
-            } else if spreadsheetExts.contains(ext) {
-                let allowed = Set(["pdf", "html"]).union(spreadsheetOutputExts).union(pageImageExts)
-                candidates = documents.filter { allowed.contains($0.ext) && $0.ext != ext }
-            } else if presentationExts.contains(ext) {
-                let allowed = Set(["pdf", "html"]).union(presentationOutputExts).union(pageImageExts)
+            } else if spreadsheetExts.contains(ext) || presentationExts.contains(ext) {
+                let family = spreadsheetExts.contains(ext) ? spreadsheetOutputExts : presentationOutputExts
+                let allowed = family.union(pageImageExts).union(["pdf", "html"])
                 candidates = documents.filter { allowed.contains($0.ext) && $0.ext != ext }
             } else if tabularTextExts.contains(ext) {
                 // csv/tsv 既能当文字导出，也能存成真正的表格
@@ -221,7 +218,7 @@ enum FormatCatalog {
             }
         case .media:
             // 纯音频没有视频流，输出视频或 GIF 只会失败或得到无画面的文件
-            candidates = audioExts.contains(ext) ? medias.filter { !videoOnlyMediaExts.contains($0.ext) } : medias
+            candidates = audioExts.contains(ext) ? audioOutputs : medias
         case .image:
             return ext == "gif" && isAnimated(source) ? animatedImages : stillImages
         case .archive:

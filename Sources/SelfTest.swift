@@ -406,7 +406,7 @@ final class SelfTest {
     }
 
     private func office() {
-        guard Engine.resolveSoffice() != nil else {
+        guard Shell.which("soffice") != nil else {
             print("文档配置恢复和批量预转换       跳过    没有可用的 LibreOffice")
             return
         }
@@ -479,7 +479,7 @@ final class SelfTest {
     }
 
     private func concurrentOutputs() {
-        guard Engine.resolveSoffice() != nil, let png = fixtures["png"], let txt = fixtures["txt"] else {
+        guard Shell.which("soffice") != nil, let png = fixtures["png"], let txt = fixtures["txt"] else {
             print("跨队列并发同名输出             跳过    缺少 LibreOffice 或样本")
             return
         }

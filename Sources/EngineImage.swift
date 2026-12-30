@@ -9,13 +9,21 @@ extension Engine {
 
     /// 单张位图写出。编辑器保留系统默认质量，页面和封面沿用各自的 JPEG 参数。
     static func writeBitmap(_ image: CGImage, to url: URL, jpegQuality: Double? = nil) throws {
-        let type = UTType(filenameExtension: url.pathExtension.lowercased()) ?? .png
-        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil) else {
-            throw ConversionError.failed("无法写出图片：\(url.lastPathComponent)")
+        let type = FormatCatalog.imageIdentifier(url.pathExtension.lowercased()) ?? UTType.png.identifier
+        let quality = type == UTType.jpeg.identifier ? jpegQuality : nil
+        try writeFrames(to: url, type: type, count: 1) {
+            CGImageDestinationAddImage($0, image, quality.map { [kCGImageDestinationLossyCompressionQuality: $0] as CFDictionary })
         }
-        let options = jpegQuality.flatMap { type == .jpeg ? [kCGImageDestinationLossyCompressionQuality: $0] : nil }
-        CGImageDestinationAddImage(dest, image, options as CFDictionary?)
-        guard CGImageDestinationFinalize(dest) else {
+    }
+
+    static func writeFrames(to url: URL, type: String, count: Int,
+                            _ add: (CGImageDestination) throws -> Void) throws {
+        guard let output = CGImageDestinationCreateWithURL(url as CFURL, type as CFString, count, nil) else {
+            throw ConversionError.failed("不支持输出为 \(type)")
+        }
+        try add(output)
+        try ConversionCancellation.current?.check()
+        guard CGImageDestinationFinalize(output) else {
             throw ConversionError.failed("写出失败：\(url.lastPathComponent)")
         }
     }
@@ -59,7 +67,7 @@ extension Engine {
                 progress(1)
                 return
             }
-            try writeImage(imageSource: imageSource, thumbnail: thumb, to: temp, type: .png,
+            try writeImage(imageSource: imageSource, thumbnail: thumb, to: temp, type: UTType.png.identifier,
                            quality: 1.0, flattened: stripMetadata)
             progress(0.4)
             let result = try encode(temp)
@@ -70,22 +78,7 @@ extension Engine {
             return
         }
 
-        let type: UTType
-        switch ext {
-        case "pdf":  type = .pdf
-        case "jpg", "jpeg": type = .jpeg
-        case "heic": type = .heic
-        case "tiff": type = .tiff
-        // 这些格式 ImageIO 都能直接写出，和 PNG/JPEG 走同一条管线，才会遵守
-        // 「清除元数据」「缩边」选项并烘焙 EXIF 方向（旧的 sips 分支全都忽略，
-        // 且 sips 在新系统上写不出 JP2、AVIF 会丢失方向）。
-        case "avif": type = UTType("public.avif") ?? .png
-        case "bmp":  type = .bmp
-        case "gif":  type = .gif
-        case "jp2":  type = UTType("public.jpeg-2000") ?? .png
-        default:     type = UTType(filenameExtension: ext) ?? .png
-        }
-
+        let type = FormatCatalog.imageIdentifier(ext) ?? UTType.png.identifier
         try writeImage(imageSource: imageSource, thumbnail: thumb, to: destination, type: type,
                        quality: options.jpegQuality, flattened: stripMetadata,
                        decodedPixels: pixelOnly)
@@ -112,37 +105,24 @@ extension Engine {
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
-    static func writeImage(imageSource: CGImageSource, thumbnail: CGImage?,
-                                   to url: URL,
-                                   type: UTType,
-                                   quality: Double,
-                                   flattened: Bool,
+    private static func writeImage(imageSource: CGImageSource, thumbnail: CGImage?, to url: URL,
+                                   type: String, quality: Double, flattened: Bool,
                                    decodedPixels: Bool = false) throws {
         try ConversionCancellation.current?.check()
-        let options: [CFString: Any] = [
-            kCGImageDestinationLossyCompressionQuality: quality,
-        ]
-        guard let destination = CGImageDestinationCreateWithURL(
-            url as CFURL, type.identifier as CFString, thumbnail == nil ? CGImageSourceGetCount(imageSource) : 1, nil
-        ) else {
-            throw ConversionError.failed("不支持输出为 \(type.identifier)")
-        }
-        if let thumbnail {
-            CGImageDestinationAddImage(destination, thumbnail, options as CFDictionary)
-        } else if flattened, let clean = flattenedImage(imageSource) {
-            CGImageDestinationAddImage(destination, clean, options as CFDictionary)
-        } else if decodedPixels, let image = CGImageSourceCreateImageAtIndex(imageSource, 0, nil) {
-            CGImageDestinationAddImage(destination, image, options as CFDictionary)
-        } else {
-            let count = type == .pdf ? 1 : CGImageSourceGetCount(imageSource)
-            for index in 0..<count {
-                try ConversionCancellation.current?.check()
-                CGImageDestinationAddImageFromSource(destination, imageSource, index, options as CFDictionary)
+        // ImageIO 直接转写 AVIF/JP2 可能丢失方向。优先取已转正或清过元数据的像素。
+        let pixels = thumbnail ?? (flattened ? flattenedImage(imageSource) : nil)
+            ?? (decodedPixels ? CGImageSourceCreateImageAtIndex(imageSource, 0, nil) : nil)
+        let count = pixels != nil || type == UTType.pdf.identifier ? 1 : CGImageSourceGetCount(imageSource)
+        let options = [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary
+        try writeFrames(to: url, type: type, count: count) { output in
+            if let pixels {
+                CGImageDestinationAddImage(output, pixels, options)
+            } else {
+                for i in 0..<count {
+                    try ConversionCancellation.current?.check()
+                    CGImageDestinationAddImageFromSource(output, imageSource, i, options)
+                }
             }
-        }
-        try ConversionCancellation.current?.check()
-        guard CGImageDestinationFinalize(destination) else {
-            throw ConversionError.failed("写出失败：\(url.lastPathComponent)")
         }
     }
 

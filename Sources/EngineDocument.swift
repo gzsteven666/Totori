@@ -17,15 +17,6 @@ extension Engine {
         }
     }
 
-    /// 分发版只用包内 LibreOffice；开发构建可退回 /Applications 里的安装。
-    static func resolveSoffice() -> String? {
-        if let bundled = Shell.which("soffice") { return bundled }
-        let portable = FileManager.default.fileExists(atPath: Bundle.main.bundleURL
-            .appendingPathComponent("Contents/Resources/RuntimeManifest.json").path)
-        let system = "/Applications/LibreOffice.app/Contents/MacOS/soffice"
-        return !portable && FileManager.default.isExecutableFile(atPath: system) ? system : nil
-    }
-
     static func convertDocument(source: URL,
                                         ext: String,
                                         destination: URL,
@@ -34,7 +25,7 @@ extension Engine {
         progress(0.05)
 
         // 1) 优先 LibreOffice：Office/ODF/Pages/EPUB 都能吃，排版最接近原版
-        if let soffice = resolveSoffice() {
+        if let soffice = Shell.which("soffice") {
             if try libreOfficeConvert(soffice: soffice,
                                       source: source,
                                       filter: source.pathExtension.lowercased() == "svg"

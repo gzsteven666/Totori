@@ -99,8 +99,8 @@ final class TrimModel: ObservableObject {
     init(url: URL) { self.url = url }
 
     var isAudioOnly: Bool {
-        ["mp3", "m4a", "wav", "flac", "aiff", "aif", "ogg", "opus", "wma", "aac"]
-            .contains(url.pathExtension.lowercased())
+        let ext = url.pathExtension.lowercased()
+        return FormatCatalog.audioOutputExts.contains(ext) || ext == "aif" || ext == "aac"
     }
 
     var selectedDuration: Double { max(0, end - start) }

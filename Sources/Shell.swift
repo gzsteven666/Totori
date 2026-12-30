@@ -103,6 +103,7 @@ enum Shell {
         if !portable, let path = ProcessInfo.processInfo.environment["PATH"] {
             dirs.append(contentsOf: path.split(separator: ":").map(String.init))
         }
+        if !portable, name == "soffice" { dirs.append("/Applications/LibreOffice.app/Contents/MacOS") }
         for dir in dirs {
             let p = dir + "/" + name
             if FileManager.default.isExecutableFile(atPath: p) { return p }

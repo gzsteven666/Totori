@@ -35,7 +35,7 @@ final class DocumentPrefetch {
     }
 
     init?(sources: [URL], format: OutputFormat, options: CompressionOptions, cancellation: ConversionCancellation?) {
-        guard format.kind == .document, sources.count > 1, let soffice = Engine.resolveSoffice() else { return nil }
+        guard format.kind == .document, sources.count > 1, let soffice = Shell.which("soffice") else { return nil }
         let (ext, eligible) = Self.plan(sources: sources, ext: format.ext, layout: options.spreadsheetPDFLayout)
         guard eligible.count >= 2 else { return nil }
 

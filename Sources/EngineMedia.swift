@@ -66,7 +66,7 @@ extension Engine {
         case "gif":
             args += ["-vf", "fps=12,scale=480:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse",
                      "-loop", "0"]
-        case "mp3", "m4a", "wav", "flac", "aiff", "ogg", "opus", "wma":
+        case let ext where FormatCatalog.audioOutputExts.contains(ext):
             args += ["-vn"] + audioArguments(for: format.ext, trimming: false)
         default:
             throw ConversionError.unsupported("暂不支持输出为 \(format.name)")

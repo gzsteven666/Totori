@@ -2,15 +2,13 @@ import Foundation
 
 /// 只说明当前输入与目标之间确定的变化，不估算体积、不改变转换参数。
 enum ConversionImpact {
-    static let audioExtensions: Set<String> = ["mp3", "m4a", "wav", "flac", "aiff", "ogg", "opus", "wma"]
-
     static func text(format: OutputFormat, sources: [FileMetadataSnapshot]) -> String {
         let readable = sources.filter(\.isReadable)
         var changes: [String] = []
         if format.ext == "jpg", readable.contains(where: { $0.isImage && $0.hasAlpha == true }) {
             changes.append("JPEG 不保留透明背景")
         }
-        if audioExtensions.contains(format.ext), readable.contains(where: \.isVideo) {
+        if FormatCatalog.audioOutputExts.contains(format.ext), readable.contains(where: \.isVideo) {
             changes.append("仅保留声音，不含画面")
         }
         if format.ext == "gif", readable.contains(where: \.isVideo) {

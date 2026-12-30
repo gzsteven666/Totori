@@ -161,7 +161,7 @@ enum FanItem: Identifiable, Hashable {
             return "film"
         case "gif":
             return "rectangle.stack.badge.play"
-        case "mp3", "m4a", "wav", "flac", "aiff", "ogg", "opus", "wma":
+        case let ext where FormatCatalog.audioOutputExts.contains(ext):
             return "music.note"
         case "png", "jpg", "heic", "tiff", "webp":
             return "photo"
