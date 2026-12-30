@@ -10,34 +10,16 @@ extension ShelfCanvas {
 
         if point.y > bounds.height - footerHeight {
             if canUndo, undoLinkRect.contains(point) { undo(); return }
-            if compactRect.contains(point) { onToggleCompact?(); return }
-            return
-        }
-
-        if point.y < headerHeight, point.x > bounds.width - 28 {
-            onRequestClose?()
-            return
-        }
-
-        if point.y < headerHeight, viewModeRect.insetBy(dx: -3, dy: -3).contains(point) {
-            toggleViewMode()
-            return
-        }
-
-        // 钉住按钮：必须在通用 performDrag 之前，否则会被拖窗分支吃掉
-        if !files.isEmpty, point.y < headerHeight,
-           pinRect.insetBy(dx: -3, dy: -3).contains(point) {
-            onTogglePin?()
-            return
-        }
-
-        if point.y < headerHeight, canUndo, point.x > bounds.width - 92, point.x <= bounds.width - 64 {
-            undo()
+            if compactRect.contains(point) { shelf?.toggleCompact(); return }
             return
         }
 
         if point.y < headerHeight {
-            if point.x > bounds.width - 60 { onChooseFiles?() }
+            if point.x > closeRect.minX { shelf?.hide() }
+            else if viewModeHitRect.contains(point) { toggleViewMode() }
+            else if !files.isEmpty, pinHitRect.contains(point) { shelf?.togglePin() }
+            else if canUndo, point.x > undoRect.minX, point.x <= undoRect.maxX { undo() }
+            else if point.x > addRect.minX { shelf?.chooseFiles() }
             else { window?.performDrag(with: event) }
             return
         }
@@ -51,7 +33,6 @@ extension ShelfCanvas {
             selectFile(at: index, modifiers: event.modifierFlags, preserveGroup: true)
             dragOrigin = point
             startedDrag = false
-            needsDisplay = true
             return
         }
 
@@ -79,7 +60,9 @@ extension ShelfCanvas {
         beginDrag(with: event)
     }
 
-    override func mouseUp(with event: NSEvent) {
+    override func mouseUp(with event: NSEvent) { endPointerInteraction() }
+
+    private func endPointerInteraction() {
         rubberStart = nil
         rubberRect = .zero
         dragOrigin = nil
@@ -89,7 +72,6 @@ extension ShelfCanvas {
 
     override func scrollWheel(with event: NSEvent) {
         relayout()
-        let maxScroll = max(0, contentHeight - bounds.height)
         scrollY = min(max(0, scrollY - event.scrollingDeltaY), maxScroll)
         refreshVisibleThumbnails()
         needsDisplay = true
@@ -105,20 +87,17 @@ extension ShelfCanvas {
     }
 
     func beginDrag(with event: NSEvent) {
-        let urls = selectedURLs
-        guard !urls.isEmpty else { return }
+        let indices = selectedIndices
+        guard !indices.isEmpty else { return }
         isDragSourceActive = true
-        draggedURLs = urls          // 固定本次拖出的快照，之后新增/取消都不影响判定
+        draggedURLs = indices.map { files[$0] }
         relayout()
-
-        var items: [NSDraggingItem] = []
-        for url in urls {
+        let items = indices.map { index in
+            let url = files[index]
             let item = NSDraggingItem(pasteboardWriter: url as NSURL)
-            let index = files.firstIndex(of: url)
-            let frame = index.flatMap { cellFrames[$0] } ?? CGRect(x: 0, y: 0, width: 46, height: 46)
-            let icon = NSWorkspace.shared.icon(forFile: url.path)
-            item.setDraggingFrame(dragPreviewFrame(for: frame), contents: icon)
-            items.append(item)
+            let frame = cellFrames[index] ?? CGRect(x: 0, y: 0, width: 46, height: 46)
+            item.setDraggingFrame(dragPreviewFrame(for: frame), contents: NSWorkspace.shared.icon(forFile: url.path))
+            return item
         }
         beginDraggingSession(with: items, event: event, source: self)
     }
@@ -144,32 +123,10 @@ extension ShelfCanvas {
         defer {
             isDragSourceActive = false
             draggedURLs = []
-            dragOrigin = nil
-            startedDrag = false
-            rubberStart = nil
-            rubberRect = .zero
-            needsDisplay = true
+            endPointerInteraction()
         }
         guard !urls.isEmpty, !operation.isEmpty, !returnedToShelf else { return }
-
-        let doomedIndices = files.enumerated().filter { urls.contains($0.element) }.map(\.offset)
-        let doomedURLs = files.enumerated().filter { urls.contains($0.element) }.map(\.element)
-        recordRemoval(doomedURLs, indices: doomedIndices)
-        for url in doomedURLs { snapshots[url.path] = nil; thumbnails[url.path] = nil }
-
-        let delivered = Set(urls.map(\.path))
-        // 未被拖走的选中项，删除后按 URL 重新映射
-        let stillSelected = Set(selectedURLs.map(\.path)).subtracting(delivered)
-
-        let removedCount = files.filter { delivered.contains($0.path) }.count
-        files.removeAll { delivered.contains($0.path) }
-        if removedCount > 0 { setNotice("已拖出 \(removedCount) 个") }
-
-        let keep = Set(files.map(\.path)).intersection(stillSelected)
-        selection = Set(files.enumerated().filter { keep.contains($0.element.path) }.map(\.offset))
-        relayout()
-        scrollY = min(scrollY, max(0, contentHeight - bounds.height))
-        refreshVisibleThumbnails()
+        remove(urls, as: .delivered)
     }
 
     /// 拖拽期间不让 ⌘/⌥ 改变拖放语义（原版同样实现）
@@ -178,14 +135,15 @@ extension ShelfCanvas {
     // MARK: 键盘 / 快览
 
     override func keyDown(with event: NSEvent) {
+        let command = event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command
         switch event.keyCode {
         case 49:                          // space → 快速预览
             toggleQuickLook()
         case 51, 117:
             removeSelected()
-        case 6 where event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command:
+        case 6 where command:
             undo()
-        case 0 where event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command:
+        case 0 where command:
             selectAllFiles()
         case 53:
             selection.removeAll()
@@ -199,7 +157,7 @@ extension ShelfCanvas {
         }
     }
 
-    func toggleQuickLook() {
+    @objc func toggleQuickLook() {
         guard let panel = QLPreviewPanel.shared() else { return }
         if QLPreviewPanel.sharedPreviewPanelExists() && panel.isVisible {
             panel.orderOut(nil)
@@ -234,29 +192,21 @@ extension ShelfCanvas {
     override func menu(for event: NSEvent) -> NSMenu? {
         let point = convert(event.locationInWindow, from: nil)
         let menu = NSMenu()
+        func add(_ title: String, _ action: Selector, key: String = "", enabled: Bool = true) {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+            item.target = self
+            item.isEnabled = enabled
+        }
         if let index = cellIndex(at: point) {
             if !selection.contains(index) { selection = [index]; needsDisplay = true }
-            for (title, action) in [("快速查看", #selector(menuQuickLook)),
-                                    ("在访达中显示", #selector(menuReveal)),
-                                    ("从浮窗移除", #selector(menuRemove))] {
-                let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
-                item.target = self
-                menu.addItem(item)
-            }
+            add("快速查看", #selector(toggleQuickLook))
+            add("在访达中显示", #selector(menuReveal))
+            add("从浮窗移除", #selector(removeSelected))
         }
-        let undoItem = NSMenuItem(title: "撤销移除", action: #selector(menuUndo), keyEquivalent: "z")
-        undoItem.keyEquivalentModifierMask = .command
-        undoItem.target = self
-        undoItem.isEnabled = canUndo
-        menu.addItem(undoItem)
-
-        let clear = NSMenuItem(title: "清空", action: #selector(menuClear), keyEquivalent: "")
-        clear.target = self
-        menu.addItem(clear)
+        add("撤销移除", #selector(undo), key: "z", enabled: canUndo)
+        add("清空", #selector(clear))
         return menu
     }
-
-    @objc func menuQuickLook() { toggleQuickLook() }
 
     @objc func menuReveal() {
         let urls = selectedURLs
@@ -264,18 +214,12 @@ extension ShelfCanvas {
         NSWorkspace.shared.activateFileViewerSelecting(urls)
     }
 
-    @objc func menuRemove() { removeSelected() }
-
-    @objc func menuClear() { clear() }
-
-    @objc func menuUndo() { undo() }
-
     // MARK: 拖入
 
     override func resetCursorRects() {
         super.resetCursorRects()
         if !files.isEmpty {
-            addCursorRect(pinRect.insetBy(dx: -3, dy: -3), cursor: .pointingHand)
+            addCursorRect(pinHitRect, cursor: .pointingHand)
         }
     }
 

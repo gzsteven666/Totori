@@ -2,46 +2,34 @@ import AppKit
 import Quartz
 
 final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLPreviewPanelDelegate {
-    var files: [URL] = []
+    private(set) var files: [URL] = []
     var selection: Set<Int> = []
-    var selectionAnchor: URL?
-    var onRequestClose: (() -> Void)?
-    var onChooseFiles: (() -> Void)?
+    private var selectionAnchor: String?
+    weak var shelf: FileShelf?
 
-    struct Block {
-        enum Kind {
-            case header(String, Int)      // 标题 + 该组真实数量
-            case cells([Int])
-        }
-        var kind: Kind
-        var frame: CGRect
+    struct Section {
+        let title: String
+        let count: Int
+        let frame: CGRect
+        let indices: [Int]    // 折叠时保留标题和数量，不参与键盘移动、绘制与命中。
     }
 
-    var blocks: [Block] = []
+    private(set) var sections: [Section] = []
+    private var displayOrder: [Int] { sections.flatMap(\.indices) }
     var cellFrames: [Int: CGRect] = [:]
     var collapsed: Set<String> = []
     var scrollY: CGFloat = 0
     var contentHeight: CGFloat = 0
 
-    var isPinned = false { didSet { needsDisplay = true } }
-    var onTogglePin: (() -> Void)?
-    var onToggleCompact: (() -> Void)?
-
-    var isCompact = false { didSet { needsDisplay = true } }
-    private(set) var notice: String?
+    var isPinned: Bool { shelf?.isPinned == true }
+    var isCompact: Bool { shelf?.isCompact == true }
+    private(set) var notice: String? { didSet { needsDisplay = true } }
     var isDragSourceActive = false
     var isDragDestinationActive = false
     var hasActiveDragSession: Bool { isDragSourceActive || isDragDestinationActive }
 
-    func debugSetDragSession(_ active: Bool) { isDragSourceActive = active }
-    func debugSetDestinationDragSession(_ active: Bool) { isDragDestinationActive = active }
-    func debugSimulateDelivery(urls: [URL]) { finishDrag(urls: urls, operation: NSDragOperation.copy, returnedToShelf: false) }
-    func debugSimulateCancel(urls: [URL]) { finishDrag(urls: urls, operation: [], returnedToShelf: false) }
-    func debugSimulateReturn(urls: [URL]) { finishDrag(urls: urls, operation: NSDragOperation.copy, returnedToShelf: true) }
-
     var undoLinkRect: CGRect { CGRect(x: bounds.width - 148, y: bounds.height - footerHeight, width: 66, height: footerHeight) }
     var compactRect: CGRect { CGRect(x: bounds.width - 76, y: bounds.height - footerHeight, width: 66, height: footerHeight) }
-    func setNotice(_ text: String?) { notice = text; needsDisplay = true }
 
     var draggedURLs: [URL] = []
     var snapshots: [String: FileMetadataSnapshot] = [:]
@@ -50,43 +38,65 @@ final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLP
     var wantedThumbnailPaths: Set<String> = []
     var loadingPaths: Set<String> = []
 
-    struct RemovalRecord {
-        let urls: [URL]
-        let indices: [Int]
-        let selected: [URL]
+    // 加入、拖出和撤销共用同一身份：路径。URL 的表示（如片段）不影响去重。
+    enum Removal: String { case clear = "已清空", selected = "已移除", delivered = "已拖出" }
+    private struct RemovalRecord {
+        let removed: [(offset: Int, element: URL)]
+        let selection: Set<String>
     }
-    var undoStack: [RemovalRecord] = []
-    let undoLimit = 20
-
+    private var undoStack: [RemovalRecord] = []
     var canUndo: Bool { !undoStack.isEmpty }
 
-    func recordRemoval(_ removed: [URL], indices: [Int]) {
-        guard !removed.isEmpty else { return }
-        undoStack.append(RemovalRecord(urls: removed, indices: indices, selected: selectedURLs))
-        if undoStack.count > undoLimit { undoStack.removeFirst(undoStack.count - undoLimit) }
+    private func selectPaths(_ paths: Set<String>) {
+        selection = Set(files.indices.filter { paths.contains(files[$0].path) })
     }
 
-    /// 撤销只恢复引用：不动磁盘文件，跳过已不存在的，避免覆盖拖动后新加入的项
-    func undo() {
+    @objc func clear() { remove(files, as: .clear) }
+    @objc func removeSelected() { remove(selectedURLs, as: .selected) }
+
+    func remove(_ urls: [URL], as action: Removal) {
+        let paths = Set(urls.map(\.path))
+        let removed = files.enumerated().filter { paths.contains($0.element.path) }
+        if action == .delivered && removed.isEmpty { return }
+        let selected = action == .selected ? paths : Set(selectedURLs.map(\.path))
+        if !removed.isEmpty {
+            undoStack.append(RemovalRecord(removed: removed, selection: selected))
+            if undoStack.count > 20 { undoStack.removeFirst() }
+        }
+        for path in paths {
+            snapshots[path] = nil
+            thumbnails[path] = nil
+        }
+        files.removeAll { paths.contains($0.path) }
+        if action == .clear {
+            selectionAnchor = nil
+            scrollY = 0
+        }
+        selectPaths(selected)
+        notice = "\(action.rawValue) \(removed.count) 个"
+        refreshVisibleThumbnails()
+    }
+
+    /// 按原下标合并，避免逐项插入反复移动尾部。只恢复仍存在、尚未重新加入的引用。
+    @objc func undo() {
         guard let record = undoStack.popLast() else { return }
+        let existing = Set(files.map(\.path))
+        var remaining = files.makeIterator()
+        var merged: [URL] = []
         var inserted: [URL] = []
-        for (offset, url) in record.urls.enumerated() {
-            guard FileManager.default.fileExists(atPath: url.path) else { continue }
-            guard !files.contains(url) else { continue }
-            let wanted = offset < record.indices.count ? record.indices[offset] : files.count
-            files.insert(url, at: min(max(0, wanted), files.count))
+        for (index, url) in record.removed {
+            guard !existing.contains(url.path), FileManager.default.fileExists(atPath: url.path) else { continue }
+            while merged.count < index, let kept = remaining.next() { merged.append(kept) }
+            merged.append(url)
             inserted.append(url)
         }
-        // 只恢复「移除前本来选中的」那些；不要把新恢复出来的项自动并进选择
-        let restoredSelection = Set(record.selected.map(\.path))
-        selection = Set(files.enumerated().filter { restoredSelection.contains($0.element.path) }.map(\.offset))
-        setNotice(inserted.isEmpty ? nil : "已撤销")
+        merged.append(contentsOf: remaining)
+        files = merged
+        selectPaths(record.selection)
+        notice = inserted.isEmpty ? nil : "已撤销"
         loadMetadata(for: inserted, force: true)
-        if let first = inserted.first, let index = files.firstIndex(of: first) {
-            ensureVisible(index)
-        }
+        if let first = inserted.first, let index = files.firstIndex(of: first) { ensureVisible(index) }
         refreshVisibleThumbnails()
-        needsDisplay = true
     }
 
     /// 重新读取简介：reader 内部按 mtime 缓存，force 用于 show/undo/add 后刷新
@@ -164,12 +174,12 @@ final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLP
     func ensureVisible(_ index: Int) {
         relayout()
         guard let frame = cellFrames[index] else { return }
-        let top = headerHeight + 4 + 22  // 留出一行分组标题，首行恢复时不会压到标题栏
+        let top = headerHeight + 4 + groupHeight  // 留出一行分组标题，首行恢复时不会压到标题栏
         let bottom = bounds.height - footerHeight
         if frame.minY < top {
             scrollY = max(0, scrollY - (top - frame.minY))
         } else if frame.maxY > bottom {
-            scrollY = min(max(0, contentHeight - bounds.height), scrollY + (frame.maxY - bottom))
+            scrollY = min(maxScroll, scrollY + (frame.maxY - bottom))
         }
     }
     var rubberStart: NSPoint?
@@ -179,6 +189,7 @@ final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLP
 
     let headerHeight: CGFloat = 32
     let footerHeight: CGFloat = 24
+    let groupHeight: CGFloat = 22
     let gridSpacing: CGFloat = 8
     let gridCellH: CGFloat = 138
     let listRowH: CGFloat = 62
@@ -187,10 +198,6 @@ final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLP
 
     private(set) var viewMode: ShelfViewMode =
         ShelfViewMode(rawValue: UserDefaults.standard.string(forKey: "totori.shelfViewMode") ?? "") ?? .grid
-
-    var gridCellW: CGFloat {
-        (bounds.width - padding * 2 - gridSpacing * 2) / 3
-    }
 
     let helpText = """
     拖文件进来：加入暂存
@@ -227,9 +234,7 @@ final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLP
     func toggleViewMode() {
         relayout()
         // 记录切换前最上方的可见文件，切换后让它继续停在顶部附近
-        let anchor = cellFrames
-            .filter { $0.value.maxY > headerHeight + 2 }
-            .min { $0.value.minY < $1.value.minY }?.key
+        let anchor = displayOrder.first { (cellFrames[$0]?.maxY ?? 0) > headerHeight + 2 }
         viewMode = viewMode == .grid ? .list : .grid
         UserDefaults.standard.set(viewMode.rawValue, forKey: "totori.shelfViewMode")
         relayout()
@@ -249,7 +254,7 @@ final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLP
     /// 文件拖出、多选拖出、空白框选都走自己的路径，只有标题栏显式 performDrag。
     override var mouseDownCanMoveWindow: Bool { false }
 
-    var axElements: [String: ShelfAXElement] = [:]
+    private var axElements: [String: ShelfAXElement] = [:]
 
     override func accessibilityChildren() -> [Any]? {
         relayout()
@@ -268,26 +273,28 @@ final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLP
             axElements[id] = item
             children.append(item)
         }
-        add("shelf.close", "关闭文件浮窗", CGRect(x: bounds.width - 28, y: 0, width: 28, height: headerHeight)) { [weak self] in self?.onRequestClose?() }
-        add("shelf.add", "添加文件…", CGRect(x: bounds.width - 60, y: 0, width: 28, height: headerHeight)) { [weak self] in self?.onChooseFiles?() }
+        add("shelf.close", "关闭文件浮窗", closeRect) { [weak self] in self?.shelf?.hide() }
+        add("shelf.add", "添加文件…", addRect) { [weak self] in self?.shelf?.chooseFiles() }
         if canUndo {
             add("shelf.notice.undo", "撤销移除", undoLinkRect, value: notice ?? "") { [weak self] in self?.undo() }
         }
-        add("shelf.compactToggle", isCompact ? "展开浮窗" : "紧凑浮窗", compactRect) { [weak self] in self?.onToggleCompact?() }
-        add("shelf.viewMode", viewMode == .grid ? "切换为列表视图" : "切换为网格视图",
-            viewModeRect.insetBy(dx: -3, dy: -3)) { [weak self] in self?.toggleViewMode() }
+        add("shelf.compactToggle", isCompact ? "展开浮窗" : "紧凑浮窗", compactRect) { [weak self] in self?.shelf?.toggleCompact() }
+        add("shelf.viewMode", viewModeLabel + "视图", viewModeHitRect) { [weak self] in self?.toggleViewMode() }
         if canUndo {
-            add("shelf.undo", "撤销移除", CGRect(x: bounds.width - 92, y: 0, width: 28, height: headerHeight)) { [weak self] in self?.undo() }
+            add("shelf.undo", "撤销移除", undoRect) { [weak self] in self?.undo() }
         }
         if !files.isEmpty {
-            add("shelf.pin", isPinned ? "取消钉住" : "钉住文件浮窗", pinRect.insetBy(dx: -3, dy: -3)) { [weak self] in self?.onTogglePin?() }
+            add("shelf.pin", pinLabel, pinHitRect) { [weak self] in self?.shelf?.togglePin() }
         }
-        for block in blocks {
-            if case let .header(title, count) = block.kind {
-                add("shelf.group.\(title)", "\(collapsed.contains(title) ? "展开" : "折叠")\(title)，\(count) 个文件", block.frame) { [weak self] in self?.debugToggleCollapse(title) }
+        for section in sections {
+            let title = section.title
+            let action = collapsed.contains(title) ? "展开" : "折叠"
+            add("shelf.group.\(title)", "\(action)\(title)，\(section.count) 个文件", section.frame) { [weak self] in
+                self?.debugToggleCollapse(title)
             }
         }
-        for (index, frame) in cellFrames.sorted(by: { $0.key < $1.key }) where files.indices.contains(index) {
+        for index in files.indices {
+            guard let frame = cellFrames[index] else { continue }
             let snapshot = snapshots[files[index].path]
             let help = [snapshot?.summary, snapshot?.exactSizeText].compactMap { $0 }.joined(separator: "，")
             add("shelf.file.\(index)", files[index].lastPathComponent, frame,
@@ -304,26 +311,24 @@ final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLP
 
     // MARK: 数据
 
-    /// 与原生列表一致：⌘ 切换单项，⇧ 按显示顺序连续选择；锚点用 URL 避免增删后错位。
+    /// 与原生列表一致：⌘ 切换单项，⇧ 按显示顺序连续选择；锚点用路径避免增删后错位。
     /// 鼠标准备拖出已选多项时保留整组，AX 单击则选中这一项。
     func selectFile(at index: Int, modifiers: NSEvent.ModifierFlags = [], preserveGroup: Bool = false) {
         relayout()
         guard files.indices.contains(index), cellFrames[index] != nil else { return }
         if modifiers.contains(.shift) {
-            let ordered = cellFrames.keys.sorted { a, b in
-                let left = cellFrames[a]!, right = cellFrames[b]!
-                return abs(left.minY - right.minY) < 1 ? left.minX < right.minX : left.minY < right.minY
-            }
-            let anchor = selectionAnchor.flatMap { files.firstIndex(of: $0) } ?? selection.min() ?? index
+            let ordered = displayOrder
+            let anchor = selectionAnchor.flatMap { path in files.firstIndex { $0.path == path } }
+                ?? selection.min() ?? index
             if let from = ordered.firstIndex(of: anchor), let to = ordered.firstIndex(of: index) {
                 let range = Set(ordered[min(from, to)...max(from, to)])
                 selection = modifiers.contains(.command) ? selection.union(range) : range
-            } else { selection = [index]; selectionAnchor = files[index] }
+            } else { selection = [index]; selectionAnchor = files[index].path }
         } else {
             if modifiers.contains(.command) {
                 if selection.contains(index) { selection.remove(index) } else { selection.insert(index) }
             } else if !preserveGroup || !selection.contains(index) { selection = [index] }
-            selectionAnchor = files[index]
+            selectionAnchor = files[index].path
         }
         needsDisplay = true
         NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
@@ -332,7 +337,7 @@ final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLP
     /// 全选只改变暂存引用的选择状态，移除仍可通过既有撤销恢复。
     func selectAllFiles() {
         selection = Set(files.indices)
-        selectionAnchor = files.first
+        selectionAnchor = files.first?.path
         needsDisplay = true
         NSAccessibility.post(element: self, notification: .selectedChildrenChanged)
     }
@@ -340,12 +345,9 @@ final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLP
     /// 方向键移动后滚动到选中项，避免长列表中焦点落到屏幕外。
     func moveSelection(by step: Int) {
         relayout()
-        let ordered = cellFrames.keys.sorted { a, b in
-            let left = cellFrames[a]!, right = cellFrames[b]!
-            return abs(left.minY - right.minY) < 1 ? left.minX < right.minX : left.minY < right.minY
-        }
+        let ordered = displayOrder
         guard !ordered.isEmpty else { return }
-        let current = selection.sorted().first.flatMap { ordered.firstIndex(of: $0) }
+        let current = selection.min().flatMap { ordered.firstIndex(of: $0) }
         let target = min(ordered.count - 1, max(0, (current ?? (step > 0 ? -1 : ordered.count)) + step))
         selectFile(at: ordered[target])
         ensureVisible(ordered[target])
@@ -354,47 +356,21 @@ final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLP
 
     func add(_ urls: [URL]) {
         var existing = Set(files.map(\.path))
-        var added: [URL] = []
-        for url in urls where FileManager.default.fileExists(atPath: url.path) {
-            if existing.insert(url.path).inserted { files.append(url); added.append(url) }
-        }
-        setNotice(nil)
+        let added = urls.filter { FileManager.default.fileExists(atPath: $0.path) && existing.insert($0.path).inserted }
+        files.append(contentsOf: added)
+        notice = nil
         loadMetadata(for: added)
         refreshVisibleThumbnails()
-        needsDisplay = true
     }
 
-    func clear() {
-        recordRemoval(files, indices: Array(files.indices))
-        setNotice("已清空 \(files.count) 个")
-        files.removeAll()
-        selection.removeAll()
-        selectionAnchor = nil
-        snapshots.removeAll()
-        thumbnails.removeAll()
-        wantedThumbnailPaths.removeAll()
-        scrollY = 0
-        needsDisplay = true
-    }
-
-    func removeSelected() {
-        let doomed = selection
-        let removed = files.enumerated().filter { doomed.contains($0.offset) }.map(\.element)
-        recordRemoval(removed, indices: doomed.sorted())
-        setNotice("已移除 \(removed.count) 个")
-        files = files.enumerated().filter { !doomed.contains($0.offset) }.map(\.element)
-        for url in removed { snapshots[url.path] = nil; thumbnails[url.path] = nil }
-        selection.removeAll()
-        refreshVisibleThumbnails()
-        needsDisplay = true
-    }
-
-    var selectedURLs: [URL] {
-        selection.sorted().compactMap { files.indices.contains($0) ? files[$0] : nil }
-    }
+    var selectedIndices: [Int] { selection.sorted().filter(files.indices.contains) }
+    var selectedURLs: [URL] { selectedIndices.map { files[$0] } }
 
     // 自检用
-    var debugGroups: [String] { grouped.map { "\($0.title):\($0.indices.count)" } }
+    var debugGroups: [String] {
+        relayout()
+        return sections.map { "\($0.title):\($0.count)" }
+    }
     var debugCellCount: Int { relayout(); return cellFrames.count }
     var debugCellFrames: [String] { relayout(); return cellFrames.sorted { $0.key < $1.key }.map { "\($0.key)@\(Int($0.value.minX)),\(Int($0.value.minY))" } }
     var debugPreviewCount: Int { selectedURLs.count }
@@ -404,82 +380,32 @@ final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLP
         needsDisplay = true
     }
 
-    // MARK: 分组
-
-    func groupTitle(for url: URL) -> String {
-        switch FormatCatalog.kind(of: url) {
-        case .image:    return "图片"
-        case .document: return "文档"
-        case .media:    return "音视频"
-        case .archive:  return "压缩包"
-        case .unknown:  return "其他"
-        }
-    }
-
-    /// 按类型分组，组内保持加入顺序
-    var grouped: [(title: String, indices: [Int])] {
-        var order: [String] = []
-        var map: [String: [Int]] = [:]
-        for (index, url) in files.enumerated() {
-            let title = groupTitle(for: url)
-            if map[title] == nil { order.append(title); map[title] = [] }
-            map[title]?.append(index)
-        }
-        let preferred = ["图片", "文档", "音视频", "压缩包", "其他"]
-        return preferred.filter { map[$0] != nil }.map { ($0, map[$0] ?? []) }
-            + order.filter { !preferred.contains($0) }.map { ($0, map[$0] ?? []) }
-    }
-
-    // MARK: 布局
-
+    /// 分组、绘制、命中和范围选择共用显示顺序。列表相当于每行一个文件。
     func relayout() {
+        let groups = Dictionary(grouping: files.indices) { FormatCatalog.kind(of: files[$0]) }
+        let list = viewMode == .list
+        let columns = list ? 1 : 3
+        let rowHeight = list ? listRowH : gridCellH
+        let width = (bounds.width - padding * 2 - CGFloat(columns - 1) * gridSpacing) / CGFloat(columns)
         var y = headerHeight + 4 - scrollY
-        var newBlocks: [Block] = []
-        var newCells: [Int: CGRect] = [:]
-
-        for group in grouped {
-            let headerFrame = CGRect(x: 0, y: y, width: bounds.width, height: 22)
-            newBlocks.append(Block(kind: .header(group.title, group.indices.count), frame: headerFrame))
-            y += 22
-
-            if collapsed.contains(group.title) {
-                y += 4
-                continue
+        sections.removeAll(keepingCapacity: true)
+        cellFrames.removeAll(keepingCapacity: true)
+        for kind in FileKind.allCases {
+            guard let group = groups[kind] else { continue }
+            let title = kind == .unknown ? "其他" : kind.title
+            let indices = collapsed.contains(title) ? [] : group
+            let header = CGRect(x: 0, y: y, width: bounds.width, height: groupHeight)
+            sections.append(Section(title: title, count: group.count, frame: header, indices: indices))
+            y += groupHeight
+            for (position, index) in indices.enumerated() {
+                let x = padding + CGFloat(position % columns) * (width + gridSpacing)
+                let top = y + CGFloat(position / columns) * rowHeight + (list ? 2 : 0)
+                cellFrames[index] = CGRect(x: x, y: top, width: width, height: rowHeight - 4)
             }
-
-            if viewMode == .list {
-                for index in group.indices {
-                    newCells[index] = CGRect(x: padding, y: y + 2,
-                                             width: bounds.width - padding * 2,
-                                             height: listRowH - 4)
-                    y += listRowH
-                }
-            } else {
-                var row: [Int] = []
-                for index in group.indices {
-                    row.append(index)
-                    if row.count == 3 {
-                        place(row: row, y: &y, into: &newCells)
-                        row.removeAll()
-                    }
-                }
-                if !row.isEmpty { place(row: row, y: &y, into: &newCells) }
-            }
-            newBlocks.append(Block(kind: .cells(group.indices), frame: .zero))
-            y += 6
+            let rows = (indices.count + columns - 1) / columns
+            y += CGFloat(rows) * rowHeight + (indices.isEmpty ? 4 : 6)
         }
-
-        blocks = newBlocks
-        cellFrames = newCells
         contentHeight = y + scrollY + footerHeight
-    }
-
-    func place(row: [Int], y: inout CGFloat, into cells: inout [Int: CGRect]) {
-        for (column, index) in row.enumerated() {
-            cells[index] = CGRect(x: padding + CGFloat(column) * (gridCellW + gridSpacing), y: y,
-                                  width: gridCellW, height: gridCellH - 4)
-        }
-        y += gridCellH
     }
 
     var themeObserver: NSObjectProtocol?
@@ -531,11 +457,7 @@ final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLP
     func headerTitle(at point: NSPoint) -> String? {
         guard contentViewport.contains(point) else { return nil }
         relayout()
-        for block in blocks {
-            guard case let .header(title, _) = block.kind else { continue }
-            if block.frame.contains(point) { return title }
-        }
-        return nil
+        return sections.first { $0.frame.contains(point) }?.title
     }
 
     required override init(frame frameRect: NSRect) {

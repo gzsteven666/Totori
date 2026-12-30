@@ -25,9 +25,10 @@ enum ShelfUIProbe {
         }
         defaults.set("grid", forKey: "totori.shelfViewMode")
         let inputs = ProbeFixtures.inputs
-        let folder = ProbeFixtures.work.appendingPathComponent("shelf-probe-\(getpid())", isDirectory: true)
+        let folder = ProbeFixtures.work.appendingPathComponent("shelf-probe-\(UUID())", isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
             let original = inputs.appendingPathComponent("01-森林样本.png")
             let originalHash = try hash(original)
             let mutable = folder.appendingPathComponent("原地更新.png")
@@ -99,6 +100,13 @@ enum ShelfUIProbe {
             expect(large.files == beforeSwitch && large.selection == [119], "大批切换保留全部文件与选择")
             expect(await until { large.debugThumbnailCount > 0 }, "滚动后可见项补载缩略图")
             expect(large.debugThumbnailCount <= 96, "浮窗自身不强持有超过96张缩略图")
+            for _ in 0..<21 {
+                large.selection = [0]
+                large.removeSelected()
+            }
+            for _ in 0..<20 { large.undo() }
+            expect(!large.canUndo && large.files == Array(beforeSwitch.dropFirst()) && large.selection == [0],
+                   "只保留最近 20 步，连续撤销恢复其余文件的原顺序和选择")
             large.clear()
             expect(large.debugThumbnailCount == 0, "清空引用释放浮窗缩略图")
             expect(try hash(original) == originalHash, "缩略图与模式操作不修改源图")

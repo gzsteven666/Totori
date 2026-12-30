@@ -1,28 +1,21 @@
 import AppKit
-import Quartz
 
 /// 带悬停跟踪的容器；收起时只画一条细条
 final class ShelfContainer: NSView {
-    var onHoverChange: ((Bool) -> Void)?
-    var showsTab = false { didSet { needsDisplay = true } }
-
-    private var tracking: NSTrackingArea?
+    weak var shelf: FileShelf?
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: bounds,
-                                  options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-                                  owner: self, userInfo: nil)
-        addTrackingArea(area)
-        tracking = area
+        for area in trackingAreas where area.owner === self { removeTrackingArea(area) }
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                      owner: self, userInfo: nil))
     }
 
-    override func mouseEntered(with event: NSEvent) { onHoverChange?(true) }
-    override func mouseExited(with event: NSEvent) { onHoverChange?(false) }
+    override func mouseEntered(with event: NSEvent) { shelf?.expand() }
+    override func mouseExited(with event: NSEvent) { shelf?.scheduleCollapseAfterExit() }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard showsTab else { return }
+        guard shelf?.isCollapsed == true else { return }
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1),
                                 xRadius: min(bounds.width, bounds.height) / 2,
                                 yRadius: min(bounds.width, bounds.height) / 2)

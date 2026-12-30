@@ -1,5 +1,4 @@
 import AppKit
-import Quartz
 
 /// 文件浮窗：缩略图网格 + 按类型分组 + 橡皮筋多选 + 整组拖出 + 空格快览。
 /// 对应原版 FloatingFilePanel / FloatingFileDragSourceView /
@@ -10,14 +9,13 @@ final class FileShelf {
 
     enum SnapEdge { case left, right, top, bottom }
 
-    private var panel: NSPanel?
-    private var canvas: ShelfCanvas?
-    private var container: ShelfContainer?
+    private var panel: ShelfPanel?
+    private var canvas: ShelfCanvas? { panel?.shelfCanvas }
     private(set) var isVisible = false
 
     private(set) var isCollapsed = false
     /// 钉住后不再因鼠标移开或贴边而自动收起
-    private(set) var isPinned = false
+    private(set) var isPinned = false { didSet { canvas?.needsDisplay = true } }
     private var snappedEdge: SnapEdge?
     private var moveWork: DispatchWorkItem?
     private var suppressSnapUntil = Date.distantPast
@@ -25,23 +23,21 @@ final class FileShelf {
 
     static let regularHeight: CGFloat = 440
     static let compactHeight: CGFloat = 260
-    private(set) var isCompact = UserDefaults.standard.bool(forKey: "totori.shelfCompact")
+    private(set) var isCompact = UserDefaults.standard.bool(forKey: "totori.shelfCompact") {
+        didSet { canvas?.needsDisplay = true }
+    }
     private var expandedSize: NSSize {
         NSSize(width: 328, height: isCompact ? Self.compactHeight : Self.regularHeight)
     }
-    private let tabThickness: CGFloat = 12
     private let snapTolerance: CGFloat = 28
 
     var files: [URL] { canvas?.files ?? [] }
 
-    private init() {
-        isPinned = UserDefaults.standard.bool(forKey: "totori.shelfPinned")
-    }
+    private init() { reloadPinFromDefaults() }
 
     /// 从偏好重读（启动时与自检都用它）
     func reloadPinFromDefaults() {
         isPinned = UserDefaults.standard.bool(forKey: "totori.shelfPinned")
-        canvas?.isPinned = isPinned
     }
     var debugCanvas: ShelfCanvas? { canvas }
 
@@ -51,14 +47,7 @@ final class FileShelf {
         let panel = self.panel ?? makePanel()
         self.panel = panel
         if isCollapsed { expand() }
-        if panel.frame.size != expandedSize {
-            var frame = panel.frame
-            frame.size = expandedSize
-            frame.origin.y = panel.frame.maxY - expandedSize.height
-            panel.setFrame(frame, display: true)
-        }
-        canvas?.isCompact = isCompact
-        panel.setFrameOrigin(restoredOrigin(for: panel))
+        restoreFrame()
         canvas?.refreshMetadata()   // 打开时刷新一遍，文件可能已被外部修改
         collapseWork?.cancel()
         panel.orderFrontRegardless()
@@ -75,36 +64,40 @@ final class FileShelf {
 
     private static let originKey = "totori.shelfOrigin"
 
-    /// 读取上次展开位置：优先留在仍能看到它的那块屏，只有那块屏没了才夹回
-    func restoredOrigin(for panel: NSPanel) -> NSPoint {
-        let size = panel.frame.size
-        let saved = UserDefaults.standard.array(forKey: Self.originKey) as? [Double]
+    private func bestScreen(for frame: NSRect) -> NSRect? {
+        func overlap(_ area: NSRect) -> CGFloat {
+            let intersection = area.intersection(frame)
+            return intersection.isNull ? 0 : intersection.width * intersection.height
+        }
+        return NSScreen.screens.map(\.visibleFrame).max { overlap($0) < overlap($1) }
+    }
+
+    /// 保留仍在屏内的展开位置。原屏已移除时，夹回主屏可见区域。
+    private func restoreFrame() {
+        guard let panel, !isCollapsed else { return }
         let primary = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-
-        guard let saved, saved.count == 2, saved[0].isFinite, saved[1].isFinite else {
-            return clamped(NSPoint(x: primary.minX + 64, y: primary.midY - size.height / 2),
-                           size: size, in: primary)
+        let size = expandedSize
+        let origin = NSPoint(x: primary.minX + 64, y: primary.midY - size.height / 2)
+        var frame = NSRect(origin: origin, size: size)
+        if let saved = UserDefaults.standard.array(forKey: Self.originKey) as? [Double],
+           saved.count == 2, saved.allSatisfy(\.isFinite) {
+            frame.origin = NSPoint(x: saved[0], y: saved[1])
+            if let screen = bestScreen(for: frame), screen.intersects(frame) {
+                panel.setFrame(screen.contains(frame) ? frame : clamped(frame, in: screen), display: true)
+                return
+            }
         }
-
-        let origin = NSPoint(x: saved[0], y: saved[1])
-        let savedRect = NSRect(origin: origin, size: size)
-        let best = NSScreen.screens.max { lhs, rhs in
-            intersectionArea(lhs.visibleFrame, savedRect) < intersectionArea(rhs.visibleFrame, savedRect)
-        }
-        guard let best, intersectionArea(best.visibleFrame, savedRect) > 0 else {
-            return clamped(origin, size: size, in: primary)
-        }
-        return best.visibleFrame.contains(savedRect) ? origin : clamped(origin, size: size, in: best.visibleFrame)
+        panel.setFrame(clamped(frame, in: primary), display: true)
     }
 
-    private func intersectionArea(_ a: NSRect, _ b: NSRect) -> CGFloat {
-        let overlap = a.intersection(b)
-        return overlap.isNull ? 0 : overlap.width * overlap.height
+    private func clamp(_ value: CGFloat, _ low: CGFloat, _ high: CGFloat) -> CGFloat {
+        min(max(value, low), max(low, high))
     }
 
-    private func clamped(_ origin: NSPoint, size: NSSize, in area: NSRect) -> NSPoint {
-        NSPoint(x: min(max(origin.x, area.minX + 8), max(area.minX + 8, area.maxX - size.width - 8)),
-                y: min(max(origin.y, area.minY + 8), max(area.minY + 8, area.maxY - size.height - 8)))
+    private func clamped(_ frame: NSRect, in area: NSRect) -> NSRect {
+        NSRect(x: clamp(frame.minX, area.minX + 8, area.maxX - frame.width - 8),
+               y: clamp(frame.minY, area.minY + 8, area.maxY - frame.height - 8),
+               width: frame.width, height: frame.height)
     }
 
     /// 只在展开状态记忆位置；收起边条不覆盖
@@ -139,7 +132,6 @@ final class FileShelf {
 
     func togglePin() {
         isPinned.toggle()
-        canvas?.isPinned = isPinned
         UserDefaults.standard.set(isPinned, forKey: "totori.shelfPinned")
         DiagLog.write("shelf pin=\(isPinned)")
     }
@@ -173,84 +165,41 @@ final class FileShelf {
         }
     }
 
-    func collapse(to edge: SnapEdge) {
-        guard let panel, !isCollapsed else { return }
-        guard let screen = NSScreen.main else { return }
-        let visible = screen.visibleFrame
-        let old = panel.frame
-        let collapsed: NSRect
-
-        switch edge {
-        case .left:
-            collapsed = NSRect(x: visible.minX, y: clamp(old.midY - 70, visible.minY + 40, visible.maxY - 180),
-                               width: tabThickness, height: 140)
-        case .right:
-            collapsed = NSRect(x: visible.maxX - tabThickness,
-                               y: clamp(old.midY - 70, visible.minY + 40, visible.maxY - 180),
-                               width: tabThickness, height: 140)
-        case .top:
-            collapsed = NSRect(x: clamp(old.midX - 80, visible.minX + 20, visible.maxX - 180),
-                               y: visible.maxY - tabThickness, width: 160, height: tabThickness)
-        case .bottom:
-            collapsed = NSRect(x: clamp(old.midX - 80, visible.minX + 20, visible.maxX - 180),
-                               y: visible.minY, width: 160, height: tabThickness)
-        }
-
-        snappedEdge = edge
-        isCollapsed = true
-        canvas?.isHidden = true
-        container?.showsTab = true
-
-        panel.setFrame(collapsed, display: true, animate: true)
-    }
+    func collapse(to edge: SnapEdge) { setCollapsed(true, at: edge) }
 
     func expand() {
-        collapseWork?.cancel()          // 取消排队中的"移开就收"，否则刚展开又被打回去
-        guard let panel, isCollapsed, let edge = snappedEdge, let screen = NSScreen.main else { return }
-        let visible = screen.visibleFrame
-        let current = panel.frame
-        var target: NSRect
-
-        switch edge {
-        case .left:
-            target = NSRect(x: visible.minX + 8,
-                            y: clamp(current.midY - expandedSize.height / 2,
-                                     visible.minY + 20, visible.maxY - expandedSize.height - 20),
-                            width: expandedSize.width, height: expandedSize.height)
-        case .right:
-            target = NSRect(x: visible.maxX - expandedSize.width - 8,
-                            y: clamp(current.midY - expandedSize.height / 2,
-                                     visible.minY + 20, visible.maxY - expandedSize.height - 20),
-                            width: expandedSize.width, height: expandedSize.height)
-        case .top:
-            target = NSRect(x: clamp(current.midX - expandedSize.width / 2,
-                                     visible.minX + 20, visible.maxX - expandedSize.width - 20),
-                            y: visible.maxY - expandedSize.height - 8,
-                            width: expandedSize.width, height: expandedSize.height)
-        case .bottom:
-            target = NSRect(x: clamp(current.midX - expandedSize.width / 2,
-                                     visible.minX + 20, visible.maxX - expandedSize.width - 20),
-                            y: visible.minY + 8,
-                            width: expandedSize.width, height: expandedSize.height)
-        }
-
-        isCollapsed = false
-        canvas?.isHidden = false
-        container?.showsTab = false
-
-        panel.setFrame(target, display: true, animate: true)
-    }
-
-    private func clamp(_ value: CGFloat, _ low: CGFloat, _ high: CGFloat) -> CGFloat {
-        min(max(value, low), max(low, high))
-    }
-
-    private func scheduleCollapseAfterExit() {
         collapseWork?.cancel()
-        guard !isPinned else { return }          // 钉住就不收
-        guard snappedEdge != nil else { return }
+        if let snappedEdge { setCollapsed(false, at: snappedEdge) }
+    }
+
+    /// 沿贴边方向对齐，另一轴保持原中心并约束到可见区域。
+    private func setCollapsed(_ collapsed: Bool, at edge: SnapEdge) {
+        guard isCollapsed != collapsed, let panel, let visible = NSScreen.main?.visibleFrame else { return }
+        let vertical = edge == .left || edge == .right
+        let tab = vertical ? NSSize(width: 12, height: 140) : NSSize(width: 160, height: 12)
+        let size = collapsed ? tab : expandedSize
+        let inset: CGFloat = collapsed ? 0 : 8
+        let x, y: CGFloat
+        if vertical {
+            let margin: CGFloat = collapsed ? 40 : 20
+            x = edge == .left ? visible.minX + inset : visible.maxX - size.width - inset
+            y = clamp(panel.frame.midY - size.height / 2, visible.minY + margin, visible.maxY - size.height - margin)
+        } else {
+            x = clamp(panel.frame.midX - size.width / 2, visible.minX + 20, visible.maxX - size.width - 20)
+            y = edge == .bottom ? visible.minY + inset : visible.maxY - size.height - inset
+        }
+        snappedEdge = edge
+        isCollapsed = collapsed
+        canvas?.isHidden = collapsed
+        panel.contentView?.needsDisplay = true
+        panel.setFrame(NSRect(origin: NSPoint(x: x, y: y), size: size), display: true, animate: true)
+    }
+
+    func scheduleCollapseAfterExit() {
+        collapseWork?.cancel()
+        guard !isPinned, snappedEdge != nil else { return }
         let work = DispatchWorkItem { [weak self] in
-            guard let self, !self.isCollapsed, let edge = self.snappedEdge else { return }
+            guard let self, !self.isPinned, let edge = self.snappedEdge else { return }
             self.collapse(to: edge)
         }
         collapseWork = work
@@ -275,28 +224,18 @@ final class FileShelf {
         if let canvas, canvas.hasActiveDragSession { return false }
         isCompact.toggle()
         UserDefaults.standard.set(isCompact, forKey: "totori.shelfCompact")
-        canvas?.isCompact = isCompact
         if let panel, !isCollapsed {
-            let top = panel.frame.maxY
-            var frame = panel.frame
-            frame.size = expandedSize
-            frame.origin.y = top - frame.height
-            let target = NSScreen.screens.max { a, b in
-                intersectionArea(a.visibleFrame, frame) < intersectionArea(b.visibleFrame, frame)
-            } ?? NSScreen.main
-            let screen = target?.visibleFrame ?? .zero
-            frame.origin = clamped(frame.origin, size: frame.size, in: screen)
-            panel.setFrame(frame, display: true)
+            let origin = NSPoint(x: panel.frame.minX, y: panel.frame.maxY - expandedSize.height)
+            let frame = NSRect(origin: origin, size: expandedSize)
+            let area = bestScreen(for: frame) ?? NSScreen.main?.visibleFrame ?? .zero
+            panel.setFrame(clamped(frame, in: area), display: true)
             rememberOrigin()
         }
         return true
     }
-    func debugRestoreOrigin() {
-        guard let panel else { return }
-        panel.setFrameOrigin(restoredOrigin(for: panel))
-    }
+    func debugRestoreOrigin() { restoreFrame() }
 
-    private func makePanel() -> NSPanel {
+    private func makePanel() -> ShelfPanel {
         let size = expandedSize
         let panel = ShelfPanel(
             contentRect: NSRect(origin: .zero, size: size),
@@ -315,16 +254,7 @@ final class FileShelf {
 
         let container = ShelfContainer(frame: NSRect(origin: .zero, size: size))
         container.wantsLayer = true
-        container.onHoverChange = { [weak self] inside in
-            guard let self else { return }
-            if inside, self.isCollapsed {
-                self.collapseWork?.cancel()
-                self.expand()
-            } else if !inside {
-                self.scheduleCollapseAfterExit()
-            }
-        }
-        self.container = container
+        container.shelf = self
 
         let glass = NSVisualEffectView(frame: container.bounds)
         glass.material = .popover
@@ -338,14 +268,8 @@ final class FileShelf {
 
         let canvas = ShelfCanvas(frame: container.bounds)
         canvas.autoresizingMask = [.width, .height]
-        canvas.onRequestClose = { [weak self] in self?.hide() }
-        canvas.onChooseFiles = { [weak self] in self?.chooseFiles() }
+        canvas.shelf = self
         container.addSubview(canvas)
-
-        canvas.isPinned = isPinned
-        canvas.onTogglePin = { [weak self] in self?.togglePin() }
-        self.canvas = canvas
-        canvas.onToggleCompact = { [weak self] in self?.toggleCompact() }
         panel.contentView = container
         panel.shelfCanvas = canvas
         panel.acceptsMouseMovedEvents = true
@@ -353,10 +277,7 @@ final class FileShelf {
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, let panel = self.panel, !self.isCollapsed else { return }
-                panel.setFrameOrigin(self.restoredOrigin(for: panel))
-            }
+            MainActor.assumeIsolated { self?.restoreFrame() }
         }
 
         NotificationCenter.default.addObserver(
