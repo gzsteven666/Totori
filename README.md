@@ -6,7 +6,9 @@ Totori 是一个常驻菜单栏的 macOS 本地文件转换工具。森林绿、
 
 [下载 Apple Silicon 完整安装包](https://github.com/gzsteven666/Totori/releases/latest) · [安装说明](docs/INSTALL.zh.md) · [详细操作](README-zh.md) · [第三方依赖](THIRD_PARTY_NOTICES.md)
 
-![Totori 主窗口：森林绿与爪子拖入区](docs/screenshots/main.jpg)
+![源码版的五种主题。上排为主窗口拖入区，下排为花瓣和抓取状态。](docs/screenshots/themes.png)
+
+[查看 0.3.9 版主窗口](docs/screenshots/main.jpg)
 
 ## 从拖入到拿走
 
