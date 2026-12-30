@@ -432,19 +432,33 @@ check("log: delete-before-move always preserves a same-named directory",
 check("log: a directory cannot be replaced by a regular log", Implies(archive_dir, Not(replace)))
 check("log: a sub-limit log is untouched", Not(replace), size >= 0, size < limit)
 
-# BTHandprint.render uses a grey mask, a Float per pixel and four output bytes.
-# Check all linear offsets regardless of which pixels survive the inset clip.
-width, height, i, n, dx, dy, channel = Ints("mask_w mask_h pixel count dx dy channel")
-mask = [width >= 80, width <= 640, height >= 120, height <= 1024, n == width * height]
-interior = [*mask, i >= width + 1, i < n - width - 1]
-neighbor = i + dy * width + dx
-check("ink: a one-row margin alone covers the top-left neighbor", neighbor >= 0,
-      *mask, i == width, dy == -1, dx == -1, counterexample=True)
-check("ink: every neighbor in the distance and light passes stays in bounds",
-      And(neighbor >= 0, neighbor < n), *interior, dx >= -1, dx <= 1, dy >= -1, dy <= 1)
-check("ink: premultiplied RGBA offsets stay in bounds and fit Int",
-      And(4*i + channel >= 0, 4*i + channel < 4*n, 4*n < 2**63),
-      *interior, channel >= 0, channel <= 3)
+# HandprintCache maps each axis of the contact mark into a one-pixel inset.
+# Here u is the coordinate normalized by the 480 x 976 design box.
+span, u = Reals("ink_pixels ink_unit")
+at = 1 + (span - 2)*u
+reflected = 1 + (span - 2)*(1 - u)
+check("ink: the mark and its mirror keep the inset on both axes",
+      And(at >= 1, at <= span - 1, reflected >= 1, reflected <= span - 1, at + reflected == span),
+      span >= 80, span <= 1024, u >= 0, u <= 1)
+
+# Each axis limits travel along the rotated drip. The other axis may shorten it
+# further. Reserve the stroke radius as well as one pixel for antialiasing.
+root, radius, direction, drop, travel = Reals("ink_root ink_radius ink_direction ink_drop ink_travel")
+margin = radius + 1
+axis = [span >= 80, span <= 1024, radius > 0, root >= margin, root <= span - margin,
+        direction >= -1, direction <= 1, drop > 0]
+room = If(direction < 0, root, span - root) - margin
+speed = If(direction < 0, -direction, direction)
+cap = If(speed == 0, drop, low(drop, room / speed))
+check("ink: keeping only the centerline in bounds protects the entire drip",
+      root + direction*drop + radius <= span - 1, *axis, root + direction*drop == span - 1,
+      counterexample=True)
+position = root + direction*travel
+check("ink: clipped drips keep room for their round ends",
+      And(position >= margin, position <= span - margin), *axis, travel >= 0, travel <= cap)
+width, height = Ints("ink_width ink_height")
+check("ink: a single RGBA buffer fits the cache cost limit", 4*width*height <= 8*1024*1024,
+      width >= 80, width <= 640, height >= 120, height <= 1024)
 
 # Two trails have nine steps each, one every 300 ms. Normal motion gets a
 # finite 30 Hz timeline. The last timestamp leaves 80 ms after the final fade.

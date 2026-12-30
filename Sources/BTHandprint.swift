@@ -14,70 +14,9 @@ private extension Path {
     }
 }
 
-/// 原创的湿掌印。以 100 × 150 为局部坐标，镜像时同时反转重力，旋转后水珠仍朝下。
-struct HandprintShape: Shape {
-    var seed: UInt64 = 1
-    var mirrored = false
-    var gravity: Angle = .zero
-
-    func path(in rect: CGRect) -> Path {
-        var random = SplitMix64(seed: seed)
-        func jitter(_ amount: CGFloat) -> CGFloat { (2 * random.unit() - 1) * amount }
-        func stain(_ points: [(CGFloat, CGFloat)]) -> Path {
-            Path(smoothing: points.map { CGPoint(x: $0.0 + jitter(0.82), y: $0.1 + jitter(0.82)) })
-        }
-        // 掌根、掌骨与拇指球的受力区连成偏心的洼地，拇指内侧留一道没压实的空隙。
-        var hand = stain([(16, 71), (23, 66), (32, 65), (39, 61), (50, 62), (58, 63), (67, 65),
-                          (70, 69), (67, 76), (55, 82), (51, 92), (56, 85), (65, 81), (72, 75),
-                          (82, 72), (81, 82), (74, 95), (70, 107), (65, 114), (56, 116), (50, 114),
-                          (42, 118), (33, 113), (27, 106), (25, 95), (18, 86), (17, 78)])
-        // 由根到尖的接触带。指节轻、指腹重。食指与中指的弧度也不同。
-        let digits: [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)] = [
-            (22, 73, 7, 33, 4.6), (34, 69, 25, 16, 5.5), (48, 67, 48, 6, 5.9),
-            (61, 70, 73, 15, 5.7), (71, 89, 93, 55, 6.5)
-        ]
-        for (x, y, tx, ty, radius) in digits {
-            let dx = tx - x + jitter(1.6), dy = ty - y + jitter(2.5)
-            let length = hypot(dx, dy)
-            let transform = CGAffineTransform(translationX: x, y: y).rotated(by: atan2(dx, -dy))
-            let r = radius + jitter(0.5), bend = jitter(3.1)
-            let gap = random.unit() > 0.2 ? 0.07 + jitter(0.07) : -0.05
-            func pad(_ from: CGFloat, _ to: CGFloat, _ width: CGFloat) {
-                let p: [(CGFloat, CGFloat)] = [(-0.55, 0), (-0.96, 0.16), (-0.62, 0.42), (-1, 0.72),
-                    (-0.93, 0.9), (-0.5, 1), (0.4, 1), (0.9, 0.91), (1, 0.68), (0.67, 0.28), (0.76, 0.05), (0.3, -0.05)]
-                let path = stain(p.map { u, v in
-                    let t = from + (to - from) * v
-                    return (u * width + bend * sin(t * .pi), -length * t)
-                })
-                hand.addPath(path, transform: transform)
-            }
-            pad(0, 0.53, r * 0.65)
-            pad(0.50 + gap, 1, r)
-        }
-        // 掌根干痕反向绕行，从非零填充区域扣除。
-        let dry = stain([(33, 109), (40, 104), (46, 92), (47, 94), (44, 103), (50, 102), (40, 106), (38, 110)])
-        hand.addPath(dry.applying(CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: 86, ty: 0)))
-        let fall = CGFloat(mirrored ? gravity.radians : -gravity.radians)
-        for i in 0..<36 {
-            let a = random.unit() * 2 * .pi
-            let x = 49 + cos(a) * (32 + random.unit() * 14), y = 76 + sin(a) * (45 + random.unit() * 16)
-            let r = 0.32 + pow(random.unit(), 3) * 1.45
-            hand.addEllipse(in: CGRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r))
-            if i < 4 {
-                let start = CGPoint(x: 47 + jitter(16), y: 100 + jitter(7))
-                let d = min(16 + 21 * random.unit(), 144 - start.y, 95 - start.x, start.x - 5)
-                let trail = stain([(-1.8, -4), (2.3, -4), (0.36, 9), (1.1, d), (0, d + 2), (-1.3, d), (-0.55, 8)])
-                hand.addPath(trail, transform: CGAffineTransform(translationX: start.x, y: start.y).rotated(by: fall))
-            }
-        }
-        return hand.applying(CGAffineTransform(translationX: mirrored ? rect.maxX : rect.minX, y: rect.minY)
-            .scaledBy(x: rect.width / (mirrored ? -100 : 100), y: rect.height / 150))
-    }
-}
-
-/// 图标、拖放区和轮盘共用湿掌印。缓存以成本和数量为限，长时间转码时旧图可淘汰。
+/// 主窗口、图标和轮盘共用白色掌印。指节、掌心裂隙和拇指断点都直接留空。
 struct BTHandprint: View {
-    var seed: UInt64 = 1
+    var seed = HandprintCache.referenceSeed
     var mirrored = false
     var gravity: Angle = .zero
 
@@ -85,7 +24,7 @@ struct BTHandprint: View {
         GeometryReader { geometry in
             if let image = HandprintCache.image(seed: seed, mirrored: mirrored, gravity: gravity, size: geometry.size) {
                 Image(decorative: image, scale: 2).resizable().interpolation(.high)
-                    .shadow(color: .white.opacity(0.45), radius: 0.65, y: 0.65)
+                    .shadow(color: .black.opacity(0.52), radius: 0.7, y: 0.5)
             }
         }
     }
@@ -93,6 +32,73 @@ struct BTHandprint: View {
 
 @MainActor
 enum HandprintCache {
+    static let referenceSeed: UInt64 = 23
+
+    // 竖直印痕的局部画布为 (220,600) 至 (700,1576)。按奇偶规则填充，长滴痕另随重力绘制。
+    private static let contact = Path("""
+        228 1024 m 229 999 230 991 243 994 c 264 993 277 1005 279 1013 c
+        277 1052 277 1066 263 1079 c 261 1086 265 1090 263 1097 c 259 1122 263 1159 q
+        263 1172 251 1172 252 1160 c 253 1153 248 1150 252 1145 c 247 1135 257 1129 249 1122 c
+        253 1112 245 1114 250 1107 c 248 1093 241 1092 248 1088 c 249 1073 228 1059 234 1046 c
+        231 1041 l 234 1037 l 227 1036 l 232 1030 l h
+
+        384 696 m 393 689 l 405 652 430 691 412 738 c 410 744 423 755 422 777 c
+        419 799 414 826 409 819 c 399 808 393 827 391 811 c 390 794 l 385 789 l
+        393 783 386 780 393 775 c 393 764 405 743 392 741 c 376 747 363 715 393 718 c
+        388 710 l 393 711 l h
+
+        399 946 m 406 947 l 407 902 396 906 398 894 c 402 879 388 887 394 871 c
+        387 860 400 858 394 844 c 391 835 404 841 405 836 c 414 807 425 835 432 853 c
+        442 858 434 884 439 905 c 437 922 450 934 439 934 c 439 956 437 964 450 956 c
+        466 953 469 945 468 931 c 468 876 461 804 464 766 c 466 735 455 726 465 716 c
+        458 697 486 713 480 683 c 474 687 l 468 677 l 480 667 468 655 473 644 c
+        480 591 503 612 495 624 c 507 629 504 666 498 687 c 505 701 505 728 504 746 c
+        494 774 501 791 508 820 c 507 841 503 865 493 863 c 486 859 491 890 488 905 c
+        488 914 497 926 503 925 c 496 912 l 492 882 499 881 508 893 c
+        538 896 517 930 531 928 c 537 930 528 903 533 890 c 526 886 533 884 531 879 c
+        535 861 539 862 539 889 c 539 830 539 785 534 764 c 553 759 532 749 547 725 c
+        524 704 523 636 545 645 c 568 628 585 651 573 725 c 581 750 573 776 573 791 c
+        574 858 577 931 q 595 927 593 957 609 951 c 616 949 603 925 617 929 c
+        645 933 630 920 638 900 c 647 885 659 862 665 859 c 665 849 645 841 653 834 c
+        671 807 675 840 683 789 c 687 770 676 785 657 782 c 642 782 648 754 657 747 c
+        672 738 699 752 692 776 c 684 801 688 795 682 821 c 693 829 677 873 676 901 c
+        671 937 671 869 665 890 c 656 927 669 940 643 959 c 656 970 660 991 650 1011 c
+        646 1017 658 1020 650 1029 c 664 1073 642 1080 648 1105 c 645 1117 646 1144 639 1151 c
+        638 1172 635 1193 630 1207 c 633 1223 l 627 1227 l 635 1247 605 1240 614 1254 c
+        620 1273 595 1254 600 1268 c 599 1316 l 585 1317 l 583 1313 l 584 1358 573 1346 573 1329 c
+        574 1294 561 1325 565 1349 c 562 1350 562 1363 561 1366 c 549 1366 l 535 1343 535 1324 535 1298 c
+        532 1288 522 1285 516 1261 c 513 1252 517 1270 507 1273 c 505 1234 510 1201 505 1167 c
+        503 1127 505 1040 493 1038 c 471 1028 478 1031 479 1062 c 479 1104 480 1134 480 1174 c
+        480 1194 483 1191 494 1197 c 510 1229 484 1232 483 1238 c 480 1255 489 1253 483 1272 c
+        476 1276 477 1261 475 1253 c 461 1271 456 1278 467 1338 c 467 1358 444 1365 444 1342 c
+        445 1283 422 1276 421 1305 c 421 1330 419 1387 414 1375 c 413 1342 424 1284 407 1298 c
+        401 1297 405 1273 401 1271 c 402 1293 l 394 1292 l 386 1273 386 1250 q
+        367 1237 350 1211 350 1187 c 346 1198 346 1213 345 1233 c 334 1232 l
+        330 1220 322 1216 322 1164 c 304 1153 305 1134 294 1114 c 297 1086 303 1089 333 1098 c
+        352 1086 344 1115 353 1110 c 363 1103 374 1123 377 1108 c 377 1073 391 1111 407 1128 c
+        412 1135 418 1117 424 1116 c 412 1112 414 1103 398 1102 c 391 1093 376 1082 379 1075 c
+        389 1071 385 1057 404 1048 c 412 1047 407 1028 408 1002 c 398 987 397 970 399 946 c h
+
+        446 922 m 439 907 463 895 457 919 c 461 953 448 931 446 922 c h
+        412 925 m 418 918 419 927 419 948 c 410 947 412 936 412 925 c h
+        473 864 m 471 852 483 857 482 870 c 477 887 481 915 474 909 c 471 896 477 884 473 864 c h
+        475 915 m 489 932 l 480 931 l 489 948 l 482 947 l h
+        562 874 m 566 856 568 900 570 925 c 565 928 559 892 562 874 c h
+        414 1004 m 416 995 425 1002 422 1010 c 422 1047 425 1053 415 1041 c h
+        430 1005 m 438 994 451 1011 467 1016 c 474 1019 471 1057 473 1091 c 452 1062 433 1050 428 1045 c h
+        507 1009 m 507 1004 517 1003 517 1007 c 523 1030 530 1044 528 1069 c
+        531 1124 533 1179 527 1196 c 522 1203 526 1224 513 1229 c 514 1162 511 1111 508 1073 c
+        506 1064 519 1067 511 1040 c h
+        525 1010 m 526 1002 531 1011 537 1006 c 540 1035 536 1050 538 1091 c 549 1103 541 1048 543 1042 c
+        542 1071 564 1083 554 1114 c 548 1129 541 1122 542 1148 c 542 1159 537 1175 536 1171 c 533 1097 538 1053 525 1010 c h
+        586 1008 m 591 1017 604 1009 604 1044 c 598 1033 580 1028 586 1008 c h
+        609 1005 m 618 998 614 1040 614 1045 c 608 1052 607 1011 609 1005 c h
+        332 1167 m 338 1160 337 1200 336 1210 c 331 1199 329 1181 332 1167 c h
+        366 1171 m 369 1159 385 1144 376 1137 c 387 1143 386 1126 393 1133 c 404 1138 411 1135 429 1114 c
+        421 1124 429 1142 415 1133 c 404 1150 396 1140 385 1152 c 374 1171 367 1173 366 1171 c h
+        548 1296 m 555 1310 550 1347 q 545 1328 l h
+        """)?.cgPath
+
     private static let images: NSCache<NSString, CGImage> = {
         let cache = NSCache<NSString, CGImage>()
         cache.totalCostLimit = 8 * 1024 * 1024
@@ -101,70 +107,59 @@ enum HandprintCache {
     }()
 
     static func image(seed: UInt64, mirrored: Bool, gravity: Angle, size: CGSize) -> CGImage? {
-        guard size.width > 1, size.height > 1, gravity.degrees.isFinite else { return nil }
+        guard size.width.isFinite, size.height.isFinite, size.width > 1, size.height > 1, gravity.degrees.isFinite else { return nil }
         let w = Int(min(640, max(80, (size.width * 2).rounded())))
         let h = Int(min(1024, max(120, (size.height * 2).rounded())))
         let turn = gravity.degrees.truncatingRemainder(dividingBy: 360)
         let angle = (Int((turn / 10).rounded()) + 36) % 36 * 10
         let key = "\(seed)|\(mirrored)|\(angle)|\(w)x\(h)" as NSString
         if let image = images.object(forKey: key) { return image }
-        let shape = HandprintShape(seed: seed, mirrored: mirrored, gravity: .degrees(Double(angle)))
-        guard let image = render(shape, w, h) else { return nil }
+        guard let contact, let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 4 * w,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        let width = CGFloat(w), height = CGFloat(h)
+        let sx = (width - 2) / 480 * (mirrored ? -1 : 1), sy = (height - 2) / 976
+        let stamp = CGAffineTransform(translationX: width / 2, y: height / 2)
+            .scaledBy(x: sx, y: sy).translatedBy(x: -460, y: -1088)
+        context.translateBy(x: 0, y: height)
+        context.scaleBy(x: 1, y: -1)
+        context.setFillColor(red: 0.94, green: 0.95, blue: 0.95, alpha: 1)
+        context.saveGState()
+        context.concatenate(stamp)
+        context.addPath(contact)
+        context.fillPath(using: .evenOdd)
+        context.restoreGState()
+
+        // 在屏幕坐标系抵消外层旋转，避免镜像和宽高比改变滴落方向。
+        let fall = CGFloat(angle) * .pi / 180
+        var random = SplitMix64(seed: seed)
+        // 每条滴痕按根部位置、长度、粗细和自然偏移区分。
+        let drops: [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            (339, 1211, 190, 11, 5), (397, 1278, 108, 7, 3), (481, 1248, 134, 5, 1),
+            (510, 1243, 115, 6, 1), (554, 1340, 227, 13, 11), (591, 1290, 229, 12, 6)
+        ]
+        for (x, y, length, thickness, drift) in drops {
+            let root = CGPoint(x: x, y: y).applying(stamp)
+            let radius = max(0.63, abs(sx) * thickness / 2)
+            let drop = length * sy * (seed == referenceSeed ? 1 : 0.63 + random.unit() * 0.37)
+            let direction = fall + atan2(drift * sx, length * sy)
+            let dx = sin(direction), dy = cos(direction)
+            let xRoom = dx < 0 ? root.x : width - root.x
+            let yRoom = dy < 0 ? root.y : height - root.y
+            let end = min(drop, dx == 0 ? drop : (xRoom - radius - 1) / abs(dx),
+                          dy == 0 ? drop : (yRoom - radius - 1) / abs(dy))
+            context.saveGState()
+            context.translateBy(x: root.x, y: root.y)
+            context.rotate(by: -direction)
+            context.move(to: .init(x: -radius, y: 0))
+            context.addQuadCurve(to: .init(x: -radius, y: end - radius), control: .init(x: -radius * 0.6, y: end / 2))
+            context.addArc(center: .init(x: 0, y: end - radius), radius: radius, startAngle: .pi, endAngle: 0, clockwise: true)
+            context.addLine(to: .init(x: radius, y: 0))
+            context.fillPath()
+            context.restoreGState()
+        }
+        guard let image = context.makeImage() else { return nil }
         images.setObject(image, forKey: key, cost: image.bytesPerRow * h)
         return image
-    }
-
-    /// 由接触面的高度差确定反射方向，让薄边、指腹和深色积液各有不同的亮度。
-    private static func render(_ shape: HandprintShape, _ w: Int, _ h: Int) -> CGImage? {
-        guard let mask = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
-                                   space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue),
-              let ink = mask.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
-        defer { withExtendedLifetime(mask) {} }
-        mask.clear(CGRect(x: 0, y: 0, width: w, height: h))
-        mask.setFillColor(gray: 1, alpha: 1)
-        mask.translateBy(x: 0, y: CGFloat(h))
-        mask.scaleBy(x: 1, y: -1)
-        let area = CGRect(x: 1, y: 1, width: w - 2, height: h - 2)
-        mask.clip(to: area)
-        mask.addPath(shape.path(in: area).cgPath)
-        mask.fillPath()
-        // 双向距离变换。仅采样带一圈留白的图形，水平、竖直和对角邻居始终在图内。
-        let interior = (w + 1)..<(w * h - w - 1)
-        var height = [Float](repeating: 0, count: w * h)
-        for i in interior where ink[i] > 0 {
-            height[i] = min(height[i - 1], height[i - w], min(height[i - w - 1], height[i - w + 1]) + 0.414) + Float(ink[i]) / 255
-        }
-        for i in interior.reversed() where ink[i] > 0 {
-            height[i] = min(height[i], min(height[i + 1], height[i + w]) + 1, min(height[i + w + 1], height[i + w - 1]) + 1.414)
-        }
-        // 将像素距离换回局部坐标，避免小图的油膜边缘变成整圈白线。
-        let unit = Float(w) / 100
-        var pixels = [UInt8](repeating: 0, count: w * h * 4)
-        var random = SplitMix64(seed: shape.seed)
-        for i in interior where ink[i] > 0 {
-            let x = Float(i % w) / unit, y = Float(i / w) / unit
-            let d = height[i] / unit
-            let jitter = Float(random.unit()) - 0.5
-            let a = (height[i + 1] - height[i - 1]) * 0.48, b = (height[i + w] - height[i - w]) * 0.48
-            let ripple = sin(0.15 * x + 0.10 * y) + 0.55 * sin(0.32 * y - 0.18 * x) + 0.2 * sin(0.77 * x + 0.41 * y)
-            let rim = max(0, 1 - d / 3.1)
-            let light = (b * 0.8 - a * 0.65) * rim
-            let horizon = 0.33 * sin((x - 0.6 * y) * 0.165) + 0.22 * ripple + 0.014 * jitter + light
-            let sky = min(1, max(0, 0.5 + 7 * (horizon - 0.24)))
-            let flare = max(0, 1 - abs(horizon - 0.35) * 17) * (0.33 + 0.67 * rim)
-            let air = max(0, 1 - abs(d - 1.4) * 1.2) * (0.57 + 0.38 * ripple)
-            let shine = 3 + sky * (49 + 12 * ripple) + 190 * flare + 85 * air + 27 * rim + 4 * jitter
-            let tint: Float = light > 0.19 ? -0.18 : 0.13
-            let alpha = Float(ink[i]) / 255
-            pixels[4 * i] = UInt8(clamping: Int(min(255, shine * (1 - tint)) * alpha))
-            pixels[4 * i + 1] = UInt8(clamping: Int(min(255, shine) * alpha))
-            pixels[4 * i + 2] = UInt8(clamping: Int(min(255, shine * (1 + tint)) * alpha))
-            pixels[4 * i + 3] = ink[i]
-        }
-        guard let provider = CGDataProvider(data: Data(pixels) as CFData) else { return nil }
-        return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 4 * w,
-                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 }
 

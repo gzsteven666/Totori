@@ -270,7 +270,7 @@ struct ContentView: View {
         .frame(maxHeight: .infinity)
         .background(
             // 冥滩：转换期间文件列表底下陆续浮现 BT 手印，完成后消散
-            HandprintField(active: theme.isBeach && model.isConverting, size: 40, maxOpacity: 0.32)
+            HandprintField(active: theme.isBeach && model.isConverting, size: 40, maxOpacity: 0.14)
                 .background(Palette.surface)
         )
         }

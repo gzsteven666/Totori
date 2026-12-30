@@ -9,9 +9,6 @@ struct DropArtwork: View {
         ZStack {
             if theme.isBeach {
                 ZStack {
-                    RadialGradient(colors: [Color(nsColor: NSColor(hex: 0x586C75)), .clear],
-                                   center: .center, startRadius: 9, endRadius: 93.5)
-                        .frame(width: 210, height: 192)
                     ForEach(0..<3) { index in
                         let radius = 51.0 + Double(index) * 27
                         TarBlobShape(seed: 31 + UInt64(index), body: 1, outlineOnly: true)
@@ -20,17 +17,15 @@ struct DropArtwork: View {
                                 center: .center, angle: .degrees(26 * Double(index))), lineWidth: 0.8)
                             .frame(width: radius * 1.6, height: radius * 0.72)
                             .scaleEffect(pressed ? 1.32 : 0.94)
-                            .opacity(pressed ? 0.52 : 0.83)
+                            .opacity(active ? 0.65 : 0)
                             .offset(y: 20)
                             .animation(Palette.reduceMotion ? nil :
                                 .easeOut(duration: active ? 0.45 : 0.16).delay(active ? 0.055 * Double(index) : 0), value: active)
                     }
                 }.frame(width: 132, height: 118)
-                BTHandprint(seed: 23, gravity: .degrees(-14))
-                    .frame(width: 80, height: 121)
-                    .rotationEffect(.degrees(-14))
-                    .offset(y: -3)
-                    .shadow(color: theme.ink.opacity(active ? 0.56 : 0), radius: 4)
+                BTHandprint()
+                    .frame(width: 68, height: 138)
+                    .offset(x: -4, y: -4)
                     .scaleEffect(pressed ? 0.95 : 1)
             } else {
                 AppIconArt(theme: theme).card(0.151)

@@ -308,10 +308,11 @@ enum FanDebug {
         await delay(0.26)
         expect(model.pawPhase == .idle && model.pointerAngle == nil, "快速切换目标后过期的合拢动作不能复活")
 
-        // 36 个转角 × 两只手。指尖应分开且朝上，掌根下方只剩零星滴痕。
+        // 36 个转角 × 两只手。检查真实 RGBA 输出，防止切回深色或丢掉指间留白。
         let correct = (0..<72).allSatisfy { n in
             guard let hand = HandprintCache.image(seed: UInt64(n + 3), mirrored: n >= 36,
                 gravity: .degrees(Double((n % 36) * 10)), size: CGSize(width: 80, height: 120)),
+                hand.width == 160, hand.height == 240,
                 let bytes = hand.dataProvider?.data else { return false }
             let data = bytes as Data
             func area(_ y: Range<Int>) -> Int {
@@ -320,9 +321,22 @@ enum FanDebug {
                         .filter { data[$0] > 128 }.count
                 }
             }
-            return hand.width == 160 && hand.height == 240 && area(28..<76) > area(196..<240) * 2
+            func alpha(_ x: Int, _ y: Int) -> UInt8 { data[y * hand.bytesPerRow + 4 * x + 3] }
+            let fingers = (1..<hand.width).filter { alpha($0 - 1, 42) < 128 && alpha($0, 42) >= 128 }
+            let palm = 91 * hand.bytesPerRow + 4 * (n >= 36 ? 60 : 99)
+            return fingers.count == 4 && data[palm..<(palm + 4)].allSatisfy { $0 >= 230 }
+                && area(28..<76) > area(196..<240) * 2
         }
-        expect(correct, "72 种掌印方向、尺寸及指尖位置正确")
+        expect(correct, "72 种朝向的白色掌印保留四指间隙，掌根下方只有滴痕")
+        if let hand = HandprintCache.image(seed: HandprintCache.referenceSeed, mirrored: false,
+            gravity: .zero, size: CGSize(width: 68, height: 138)), hand.width == 136, hand.height == 276,
+            let bytes = hand.dataProvider?.data {
+            let data = bytes as Data
+            func ink(_ x: Int, _ y: Int) -> Bool { data[y * hand.bytesPerRow + x * 4 + 3] >= 128 }
+            let tails = (1..<hand.width).filter { !ink($0 - 1, 240) && ink($0, 240) }
+            expect(ink(10, 120) && !ink(20, 120) && !ink(76, 141) && tails.count == 2,
+                   "主窗口原尺寸保留断开的拇指、掌心裂隙和两条长滴痕")
+        } else { expect(false, "主窗口手印可渲染") }
 
         return expect.finish()
     }

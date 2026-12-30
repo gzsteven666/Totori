@@ -5,7 +5,7 @@ import SwiftUI
 /// 按 macOS 图标网格绘制：1024 画布里 824 的圆角方块（四周留白、带投影），这样在访达和启动台里
 /// 和其他 App 一样大小。方块是主题色的凝胶；文件卡片上半是原来的内容（几行文字），
 /// 下半已经“变成”主题色，分界是一道波浪；爪子从右下按住卡片一角。
-/// 冥滩主题换成焦油黑方块、骨白卡片、低饱和金色和一只 BT 手印。
+/// 冥滩主题用焦油黑方块、骨白卡片、暗金色和白色手印。
 /// `simplified` 用于 16/32 像素：去掉文字线条、折角和气泡，只留卡片和爪子，小尺寸不糊。
 struct AppIconArt: View {
     var theme: FanTheme
@@ -80,7 +80,7 @@ struct AppIconArt: View {
     func card(_ s: CGFloat) -> some View {
         let w = 430 * s, h = 540 * s, fold = simplified ? 0 : 108 * s
         let paper = theme.isBeach ? Color(nsColor: NSColor(hex: 0xE6E2D9)) : Color.white
-        let converted = Palette.brandTone.light(theme)
+        let converted = theme.isBeach ? Color(nsColor: NSColor(hex: 0x866739)) : Palette.brandTone.light(theme)
         let outline = CardLayer.paper(fold: fold, radius: 40 * s)
         return ZStack(alignment: .topLeading) {
             outline.fill(paper)
@@ -115,10 +115,9 @@ struct AppIconArt: View {
     @ViewBuilder
     private func presser(_ s: CGFloat) -> some View {
         if theme.isBeach {
-            BTHandprint(seed: 23, mirrored: false, gravity: .degrees(-18))
-                .frame(width: 270 * s, height: 430 * s)
-                .rotationEffect(.degrees(-18))
-                .position(x: 640 * s, y: 640 * s)
+            BTHandprint()
+                .frame(width: 238 * s, height: 484 * s)
+                .position(x: 704 * s, y: 612 * s)
         } else {
             ThemePaw(theme: theme)
                 .frame(width: (simplified ? 450 : 390) * s, height: (simplified ? 450 : 390) * s)

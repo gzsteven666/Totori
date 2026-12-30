@@ -92,7 +92,9 @@ struct FanView: View {
                             .offset(y: model.fileLabel.isEmpty ? 0 : -6)
                     }
                 }
-            hand(angle: angle).scaleEffect(model.stacksPreview ? 0.86 : 1)
+            hand(angle: angle)
+                .scaleEffect(model.stacksPreview ? 0.86 : 1)
+                .zIndex(theme.isBeach ? -1 : 0)
             if !model.fileLabel.isEmpty {
                 Text(model.fileLabel)
                     .font(.system(size: Palette.TypeSize.micro, weight: .semibold))
@@ -154,7 +156,7 @@ struct FanView: View {
             .frame(width: size * 0.62, height: size)
             .rotationEffect(rotation)
             .scaleEffect(0.9 + 0.1 * fadeIn)
-            .opacity(0.85 * fadeIn * fadeOld)
+            .opacity(0.35 * fadeIn * fadeOld)
             .position(position)
     }
 
@@ -168,14 +170,14 @@ struct FanView: View {
         return Group {
             if theme.isBeach {
                 BTHandprint(seed: 7, gravity: angle)
-                    .frame(width: 38, height: 60)
+                    .frame(width: 32, height: 62)
             } else {
                 ThemePaw(theme: theme, grasped: hold).frame(width: 52, height: 52)
             }
         }
         .shadow(color: .black.opacity(hold ? 0.21 : 0.13), radius: hold ? 1.5 : 3, y: 1)
         .scaleEffect(reduced || phase != .grasp ? 1 : 0.96)
-        .offset(y: distance)
+        .offset(y: distance + (theme.isBeach ? 16 : 0))
         .opacity(phase == .idle ? 0 : 1)
         .animation(reduced ? nil : .spring(response: 0.21, dampingFraction: 0.9), value: phase)
         .rotationEffect(angle)
