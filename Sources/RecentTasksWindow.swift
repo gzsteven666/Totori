@@ -22,16 +22,16 @@ private struct RecentTasksView: View {
                     .font(.system(size: 16, weight: .semibold))
                 Spacer()
                 Text("本次运行 · 最近 10 批")
-                    .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+                    .supportingText()
             }
             Text("保留主窗口、花瓣转换与压缩结果；重试另记一批，退出应用后清空。")
-                .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+                .supportingText()
             if store.records.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "clock").font(.system(size: 28)).foregroundStyle(Palette.brand)
                     Text("还没有最近任务").font(.system(size: 15, weight: .semibold))
                     Text("转换完成、失败或取消后，可以在这里找回结果和失败原因。")
-                        .font(.system(size: Palette.TypeSize.label)).foregroundStyle(Palette.textSecondary)
+                        .supportingText(size: Palette.TypeSize.label)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityIdentifier("recent.empty")
@@ -50,7 +50,7 @@ private struct RecentTasksView: View {
                                             Text(record.origin.rawValue)
                                             Spacer()
                                             Text(record.finishedAt, style: .time).monospacedDigit()
-                                        }.font(.system(size: Palette.TypeSize.micro)).foregroundStyle(Palette.textSecondary)
+                                        }.supportingText(size: Palette.TypeSize.micro)
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(10)
@@ -85,7 +85,7 @@ private struct RecentTaskDetail: View {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(record.title).font(.system(size: 14, weight: .semibold))
-                    Text(record.summary).font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+                    Text(record.summary).supportingText()
                 }
                 Spacer(minLength: 0)
                 if !record.outputs.isEmpty {
@@ -94,7 +94,7 @@ private struct RecentTaskDetail: View {
                 }
             }
             if let notice {
-                Text(notice).font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.danger)
+                Text(notice).supportingText(color: Palette.danger)
                     .textSelection(.enabled).accessibilityIdentifier("recent.notice")
             }
             ScrollView {
@@ -117,25 +117,23 @@ private struct RecentTaskDetail: View {
                                         .accessibilityIdentifier("recent.compare.\(item.id.uuidString)")
                                 }.controlSize(.small)
                                 if checked && !available.contains(output) {
-                                    Text("输出文件已移动、删除或无法读取").font(.system(size: Palette.TypeSize.caption))
-                                        .foregroundStyle(Palette.danger)
+                                    Text("输出文件已移动、删除或无法读取").supportingText(color: Palette.danger)
                                 } else if checked && !available.contains(item.source) {
-                                    Text("原文件不可用，仍可定位输出").font(.system(size: Palette.TypeSize.caption))
-                                        .foregroundStyle(Palette.textSecondary)
+                                    Text("原文件不可用，仍可定位输出").supportingText()
                                 }
                             case .failed(let error):
-                                Text(error).font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.danger)
+                                Text(error).supportingText(color: Palette.danger)
                                     .textSelection(.enabled)
                             case .cancelled:
-                                Text("已取消，未生成输出").font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+                                Text("已取消，未生成输出").supportingText()
                             case .keptOriginal:
-                                Text("压缩未减小体积，原文件保留").font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+                                Text("压缩未减小体积，原文件保留").supportingText()
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
                         Divider()
                     }
                     if let detail = record.detail, !detail.isEmpty {
-                        Text(detail).font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+                        Text(detail).supportingText()
                             .textSelection(.enabled)
                     }
                 }

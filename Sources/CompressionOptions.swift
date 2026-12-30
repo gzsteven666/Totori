@@ -145,8 +145,7 @@ struct CompressionPanelView: View {
                                 .font(.system(size: Palette.TypeSize.body, weight: .semibold))
                                 .foregroundStyle(Palette.textPrimary)
                             Text(preset.detail)
-                                .font(.system(size: Palette.TypeSize.micro))
-                                .foregroundStyle(Palette.textSecondary)
+                                .supportingText(size: Palette.TypeSize.micro)
                         }
                         Spacer()
                         if selected == preset {
@@ -174,8 +173,7 @@ struct CompressionPanelView: View {
             }
 
             Text(selected.guidance(for: format))
-                .font(.system(size: Palette.TypeSize.micro))
-                .foregroundStyle(Palette.textSecondary)
+                .supportingText(size: Palette.TypeSize.micro)
                 .fixedSize(horizontal: false, vertical: true)
 
             Spacer()

@@ -203,8 +203,7 @@ struct FanView: View {
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(Palette.textPrimary)
             Text(model.hint(for: item))
-                .font(.system(size: Palette.TypeSize.caption))
-                .foregroundStyle(Palette.textSecondary)
+                .supportingText()
         }
         .frame(width: caption.width - 16)
         .multilineTextAlignment(.center)

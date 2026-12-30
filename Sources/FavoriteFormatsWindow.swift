@@ -23,7 +23,7 @@ struct FavoriteFormatsView: View {
                 ForEach(FavoriteFormats.configurableKinds, id: \.self) { Text($0.title).tag($0) }
             }.pickerStyle(.segmented).accessibilityIdentifier("favorites.kind")
             Text("固定 4—6 个常用格式，按下面的顺序排列。修改在下次呼出花瓣时生效。")
-                .font(.system(size: Palette.TypeSize.label)).foregroundStyle(Palette.textSecondary)
+                .supportingText(size: Palette.TypeSize.label)
             HStack(alignment: .top, spacing: 14) {
                 FavoritePreviewView(kind: kind, formats: formats)
                 VStack(alignment: .leading, spacing: 10) {
@@ -51,7 +51,7 @@ struct FavoriteFormatsView: View {
                 }
                     }
                     Text("从 12 点起，按顺时针排列；“更多”位于末尾。")
-                        .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+                        .supportingText()
                         .fixedSize(horizontal: false, vertical: true)
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -68,7 +68,7 @@ struct FavoriteFormatsView: View {
                 }
             }
             Text(notice ?? "其余格式可从“更多”或主窗口选择。常用位置不会按使用频率自动重排。")
-                .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+                .supportingText()
                 .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("favorites.notice")
             Spacer(minLength: 0)
         }.padding(20)
@@ -135,13 +135,13 @@ private struct MoreFormatsView: View {
         VStack(alignment: .leading, spacing: 16) {
             Text("为 \(urls.count) 个文件选择输出格式").font(.system(size: 15, weight: .semibold))
             Text(urls.first?.lastPathComponent ?? "").lineLimit(1).truncationMode(.middle)
-                .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+                .supportingText()
             Picker("输出格式", selection: $selectedIndex) {
                 ForEach(Array(formats.enumerated()), id: \.element.id) { index, format in Text(format.name).tag(index) }
             }.accessibilityIdentifier("moreFormats.format")
             ConversionImpactLabel(input: .more(urls), format: formats[selectedIndex])
             Text("保存到原文件所在文件夹，同名自动避让")
-                .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+                .supportingText()
             Spacer(minLength: 0)
             HStack {
                 Button("取消", action: onCancel).keyboardShortcut(.cancelAction)

@@ -39,7 +39,7 @@ private struct CompletionView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     if let detail {
-                        Text(detail).font(.system(size: Palette.TypeSize.label)).foregroundStyle(Palette.textSecondary)
+                        Text(detail).supportingText(size: Palette.TypeSize.label)
                             .textSelection(.enabled)
                     }
                     ForEach(outputs, id: \.self) { url in
@@ -47,7 +47,7 @@ private struct CompletionView: View {
                             Text(url.lastPathComponent).font(.system(size: Palette.TypeSize.label, weight: .medium))
                             FileSummaryLabel(url: url)
                             Text(url.deletingLastPathComponent().path)
-                                .font(.system(size: Palette.TypeSize.micro)).foregroundStyle(Palette.textSecondary)
+                                .supportingText(size: Palette.TypeSize.micro)
                                 .lineLimit(2).textSelection(.enabled)
                             if comparable.contains(url) {
                                 Button("对比结果") {

@@ -10,7 +10,7 @@ struct ComparisonView: View {
             infoBar
             toolbar
             if let notice = dividerNotice {
-                Text(notice).font(.system(size: Palette.TypeSize.micro)).foregroundStyle(Palette.textSecondary)
+                Text(notice).supportingText(size: Palette.TypeSize.micro)
             }
             if model.loading {
                 VStack(spacing: 10) {
@@ -21,7 +21,7 @@ struct ComparisonView: View {
                 imageArea
                 if model.previewIsReduced {
                     Text("超大图片使用最长边 4096 像素的预览；100% 按原始像素定位。")
-                        .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+                        .supportingText()
                 }
             } else {
                 fallback
@@ -82,7 +82,7 @@ struct ComparisonView: View {
                     .help(url.path)
             }
             Text(detailLine(metadata))
-                .font(.system(size: Palette.TypeSize.micro)).foregroundStyle(Palette.textSecondary)
+                .supportingText(size: Palette.TypeSize.micro)
                 .lineLimit(1)
                 .help([metadata?.summary, metadata?.exactSizeText].compactMap { $0 }.joined(separator: "\n"))
         }
@@ -247,13 +247,13 @@ struct ComparisonView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 // “并排/分界”已由上方分段按钮高亮表示，这里只在看原图、被迫退回并排时才出声
-                Text(statusText).font(.system(size: Palette.TypeSize.micro)).foregroundStyle(Palette.textSecondary)
+                Text(statusText).supportingText(size: Palette.TypeSize.micro)
                     .opacity(statusIsExceptional ? 1 : 0)
                     .accessibilityIdentifier("comparison.status")
                 Spacer()
                 if (model.sourceMetadata?.frameCount ?? 1) > 1 || (model.outputMetadata?.frameCount ?? 1) > 1 {
                     Text("动图预览显示第一帧；播放请使用“快速查看”。")
-                        .font(.system(size: Palette.TypeSize.micro)).foregroundStyle(Palette.textSecondary)
+                        .supportingText(size: Palette.TypeSize.micro)
                 }
             }
             GeometryReader { geometry in

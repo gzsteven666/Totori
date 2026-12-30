@@ -77,7 +77,7 @@ struct ConversionImpactLabel: View, Equatable {
             case .more: Text(text).accessibilityIdentifier("moreFormats.impact")
             }
         }
-        .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+        .supportingText()
         .fixedSize(horizontal: false, vertical: true)
         .task(id: request) {
             sources = []

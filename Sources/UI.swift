@@ -74,8 +74,7 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Totori").font(.system(size: Palette.TypeSize.title, weight: .semibold))
                     .foregroundStyle(Palette.textPrimary)
-                Text("本地文件转换").font(.system(size: Palette.TypeSize.caption))
-                    .foregroundStyle(Palette.textSecondary)
+                Text("本地文件转换").supportingText()
             }
             Spacer()
             Button { RecentTasksWindow.present() } label: { Label("最近任务", systemImage: "clock.arrow.circlepath") }
@@ -99,7 +98,7 @@ struct ContentView: View {
             }.frame(height: min(88, CGFloat(text.split(separator: "\n").count) * 16 + 4))
             Spacer(minLength: 0)
             Button("知道了") { model.importNotice = nil }.buttonStyle(.plain)
-                .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+                .supportingText()
         }
         .padding(.horizontal, 20).padding(.vertical, 10)
         .background(Palette.warning.opacity(0.12))
@@ -117,12 +116,12 @@ struct ContentView: View {
                 Text("图片 · 文档 · 音视频 · 压缩包")
                     .font(.system(size: Palette.TypeSize.body)).foregroundStyle(Palette.textSecondary)
                 Text("同类文件可批量转换，原文件会保留")
-                    .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+                    .supportingText()
             }
             Button("选择文件…") { choose() }
                 .buttonStyle(BrandPrimaryButtonStyle()).accessibilityIdentifier("import.choose")
             Text(shortcuts.conversionDragHint)
-                .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+                .supportingText()
             Spacer(minLength: 12)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -143,7 +142,7 @@ struct ContentView: View {
             Text("\(model.files.count) 个文件").font(.system(size: Palette.TypeSize.label, weight: .semibold))
                 .foregroundStyle(Palette.textPrimary)
             Text(isTargeted ? "松手添加到列表" : "可继续拖入同类文件")
-                .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+                .supportingText()
             Spacer()
             Button("添加文件…") { choose() }.controlSize(.small)
                 .focusable().focused($focusedControl, equals: .addFiles)
@@ -187,7 +186,7 @@ struct ContentView: View {
                                     .accessibilityIdentifier("file.outputSummary.\(file.id)")
                             }
                             if let error = result?.error {
-                                Text(error).font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.danger)
+                                Text(error).supportingText(color: Palette.danger)
                                     .lineLimit(2).help(error)
                             }
                         }
@@ -265,7 +264,7 @@ struct ContentView: View {
                 // 快捷键提示只在选中文件后出现；平时列表底部不常驻一整行说明
                 if !selection.ids.isEmpty { Text("空格预览 · Delete 移除 · 原文件保留") }
             }
-            .font(.system(size: Palette.TypeSize.micro)).foregroundStyle(Palette.textSecondary)
+            .supportingText(size: Palette.TypeSize.micro)
             .padding(.horizontal, 20).padding(.vertical, 7)
         }
         .frame(maxHeight: .infinity)
@@ -296,7 +295,7 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 0) {
             if model.supportsSpreadsheetPDFLayout {
                 HStack(spacing: 12) {
-                    Text("Excel 排版").font(.system(size: Palette.TypeSize.label)).foregroundStyle(Palette.textSecondary)
+                    Text("Excel 排版").supportingText(size: Palette.TypeSize.label)
                         .frame(width: 60, alignment: .leading)
                     Picker("Excel 排版", selection: $model.spreadsheetPDFLayout) {
                         ForEach(SpreadsheetPDFLayout.allCases) { layout in
@@ -305,24 +304,24 @@ struct ContentView: View {
                     }.labelsHidden().frame(width: 160)
                         .accessibilityIdentifier("task.spreadsheet-pdf-layout")
                     Text("适配页宽：A4 横向，1 页宽，高度自动")
-                        .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+                        .supportingText()
                     Spacer(minLength: 0)
                 }.padding(.bottom, 10)
             }
             HStack(alignment: .top, spacing: 12) {
-                Text("输出格式").font(.system(size: Palette.TypeSize.label)).foregroundStyle(Palette.textSecondary)
+                Text("输出格式").supportingText(size: Palette.TypeSize.label)
                     .frame(width: 60, alignment: .leading).padding(.top, 5)
                 VStack(alignment: .leading, spacing: 8) {
                     formatSelector
                     HStack(spacing: 12) {
                         if let format = model.selectedFormat {
                             Text(format.conversionHint)
-                                .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+                                .supportingText()
                                 .lineLimit(1).layoutPriority(-1).help(format.hint)
                         }
                         Spacer()
                         if model.selectedFormat?.supportsTaskQuality == true {
-                            Text("本次质量").font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+                            Text("本次质量").supportingText()
                             Picker("本次质量", selection: $model.taskQuality) {
                                 Text("默认（\(defaultQualityTitle)）").tag(nil as CompressionPreset?)
                                 ForEach(CompressionPreset.allCases) { Text($0.title).tag(Optional($0)) }
@@ -341,7 +340,7 @@ struct ContentView: View {
                 ConversionImpactLabel(input: .main(model.files, revision: model.metadataRevision), format: format).equatable()
             }
             HStack(spacing: 12) {
-                Text("保存到").font(.system(size: Palette.TypeSize.label)).foregroundStyle(Palette.textSecondary)
+                Text("保存到").supportingText(size: Palette.TypeSize.label)
                     .frame(width: 60, alignment: .leading)
                 Menu {
                     Button("原文件所在文件夹") { model.useSourceFolder = true }
@@ -392,11 +391,11 @@ struct ContentView: View {
             }
             if let note = actionNote {
                 Label(note, systemImage: primary.action == .newBatch ? "info.circle" : "arrow.clockwise")
-                    .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+                    .supportingText()
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 12) {
-                Text(footerSummary).font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+                Text(footerSummary).supportingText()
                     .lineLimit(2)
                 Spacer(minLength: 16)
                 if !model.files.isEmpty {
@@ -433,7 +432,7 @@ struct ContentView: View {
                         .accessibilityIdentifier("task.primary")
                 } else {
                     Label("文件在本机处理", systemImage: "lock.shield")
-                        .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+                        .supportingText()
                 }
             }
         }
@@ -473,8 +472,7 @@ struct FileSummaryLabel: View {
 
     var body: some View {
         Text(metadata?.summary ?? "正在读取文件信息…")
-            .font(.system(size: Palette.TypeSize.caption))
-            .foregroundStyle(Palette.textSecondary)
+            .supportingText()
             .lineLimit(1)
             .help([metadata?.summary, metadata?.exactSizeText].compactMap { $0 }.joined(separator: "\n"))
             .task(id: revision) {

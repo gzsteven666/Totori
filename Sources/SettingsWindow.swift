@@ -58,7 +58,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 18) {
             section("拖拽快捷键") {
                 Text(SettingsPresentation.shortcutHint)
-                    .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+                    .supportingText()
                 ForEach(FanMode.allCases) { mode in
                     HStack(spacing: 6) {
                         Text(mode.title)
@@ -102,12 +102,12 @@ struct SettingsView: View {
                             Text("\(conflict.key.displayName) 重复绑定：\(conflict.owners.map(\.title).joined(separator: "、"))；将先打开\(conflict.owners[0].title)。请取消其中一处绑定。")
                         }
                     }
-                    .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.danger)
+                    .supportingText(color: Palette.danger)
                     .accessibilityIdentifier("shortcuts.conflicts")
                 }
                 HStack {
                     Text(shortcutNotice ?? "带锁按键仍已启用；先添加替代键，才能取消。")
-                        .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+                        .supportingText()
                     Spacer()
                     Button("恢复默认快捷键") {
                         KeyMap.resetToDefaults()
@@ -119,11 +119,11 @@ struct SettingsView: View {
                 }
                 DisclosureGroup(isExpanded: $showsModifierHelp) {
                     Text(SettingsPresentation.modifierHelp)
-                        .font(.system(size: Palette.TypeSize.micro)).foregroundStyle(Palette.textSecondary)
+                        .supportingText(size: Palette.TypeSize.micro)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, 4)
                 } label: {
-                    Text("修饰键说明").font(.system(size: Palette.TypeSize.micro)).foregroundStyle(Palette.textSecondary)
+                    Text("修饰键说明").supportingText(size: Palette.TypeSize.micro)
                 }
                 .accessibilityIdentifier("shortcuts.help")
             }
@@ -131,7 +131,7 @@ struct SettingsView: View {
             section("常用格式花瓣") {
                 HStack(alignment: .top, spacing: 14) {
                     Text(SettingsPresentation.favoritesHint)
-                        .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+                        .supportingText()
                     Spacer(minLength: 0)
                     Button("管理常用格式…") { FavoriteFormatsWindow.present() }
                         .controlSize(.small).accessibilityIdentifier("favorites.manage")
@@ -140,7 +140,7 @@ struct SettingsView: View {
 
             section("操作步骤") {
                 Text("拖文件 → 按住已设置的快捷键 → 移到花瓣后松手。回到中心松手即可取消。")
-                    .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+                    .supportingText()
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -170,7 +170,7 @@ struct SettingsView: View {
             .accentColor(Palette.brand)
             .accessibilityIdentifier(identifier)
             Text(hint)
-                .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+                .supportingText()
                 .fixedSize(horizontal: false, vertical: true)
             Text(SettingsPresentation.qualityScene(selection.wrappedValue))
                 .font(.system(size: Palette.TypeSize.label)).foregroundStyle(Palette.textPrimary)
@@ -193,7 +193,7 @@ struct SettingsView: View {
 
             ThemeSwatch().padding(.vertical, 10)
             Text("主题会更改窗口、轮盘和浮窗的配色，切换后立即生效。")
-                .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
+                .supportingText()
         }
     }
 

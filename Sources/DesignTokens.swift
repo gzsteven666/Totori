@@ -171,8 +171,7 @@ struct ThemeSwatch: View {
             Text(theme.title).font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(Palette.textPrimary)
             Text(holding ? "接收文件时的外观" : "将指针移入，预览接收文件的动作")
-                .font(.system(size: Palette.TypeSize.caption))
-                .foregroundStyle(Palette.textSecondary)
+                .supportingText()
         }
         .frame(maxWidth: .infinity).frame(height: 276)
         .background(Palette.canvas, in: RoundedRectangle(cornerRadius: Palette.Radius.panel))
@@ -186,6 +185,11 @@ struct ThemeSwatch: View {
 }
 
 extension View {
+    /// 说明、错误和元数据默认使用辅助文字的字号与色彩。
+    func supportingText(size: CGFloat = Palette.TypeSize.caption, color: Color = Palette.textSecondary) -> some View {
+        font(.system(size: size)).foregroundStyle(color)
+    }
+
     func glassSurface(cornerRadius: CGFloat = Palette.Radius.popover,
                       tintOpacity: Double = 0.14,
                       strokeOpacity: Double = 0.55) -> some View {
