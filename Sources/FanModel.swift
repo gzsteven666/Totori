@@ -117,6 +117,44 @@ final class FanModel: ObservableObject {
 
     var radius: CGFloat { FanModel.radiusFor(items: items.count) }
 
+    /// 小轮盘把文件和提示上下排开。宽轮盘让文件沿内圈跟随，指针仍按原位置命中。
+    var stacksPreview: Bool { radius < 268 }
+
+    func previewPoint(at point: CGPoint) -> CGPoint {
+        guard !items.isEmpty else { return point }
+        let origin = center
+        let x = point.x - origin.x, y = point.y - origin.y
+        if stacksPreview {
+            return CGPoint(x: origin.x + 22 * tanh(x / 90), y: origin.y - 44 + 13 * tanh(y / 90))
+        }
+        // 将文件卡片向外扩半个花瓣和 2pt 空隙。最远角仍在环内就不会挡住任何花瓣。
+        let r = radius, length = max(1, hypot(x, y))
+        let dx = abs(x) / length, dy = abs(y) / length
+        let half = Self.hoverScale(forCount: items.count) / 2
+        let w = petalWidth * half + 30, h = petalHeight * half + 30
+        let cross = w * dy - h * dx
+        let limit = sqrt(r * r - cross * cross) - w * dx - h * dy
+        let distance = 166 + (limit - 166) * min(1, length / r)
+        return CGPoint(x: origin.x + distance * x / length, y: origin.y + distance * y / length)
+    }
+
+    /// 说明使用两行副标题的占位，避开左右花瓣。实际文字保留自然换行。
+    var captionFrame: CGRect {
+        let c = center, stacked = stacksPreview
+        let y = c.y + (stacked && pointer != nil ? 38 : 0)
+        var width: CGFloat = 164
+        if stacked {
+            let scale = Self.hoverScale(forCount: items.count), r = radius
+            for i in items.indices {
+                let p = PetalGeometry.point(index: i, count: items.count, radius: r, center: c)
+                if abs(p.y - y) < 33 + petalHeight * scale / 2 {
+                    width = min(width, 2 * abs(p.x - c.x) - petalWidth * scale - 8)
+                }
+            }
+        }
+        return CGRect(x: c.x - width / 2, y: y - 33, width: width, height: 66)
+    }
+
     /// 选中放大倍数。花瓣多时环本来就挤，放大幅度收小，避免整个环被撑大。
     static func hoverScale(forCount count: Int) -> CGFloat {
         if Palette.reduceMotion { return 1 }

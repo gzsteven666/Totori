@@ -455,3 +455,33 @@ first = If(newest < 12, 0, newest - 12)
 check("ink: displayed trail has at most 13 prints and eight inward advances",
       And(newest-first+1 <= 13, idx/2 >= 0, idx/2 <= 8, newest-idx <= 12),
       newest >= 0, newest <= 17, idx >= first, idx <= newest)
+
+# FanModel.previewPoint. Only the file square, the label reserve and the
+# petal bodies are hit/occlusion bounds. Shadows, drips and springs are excluded.
+x, y, w, h, t, a, b, r, d = Reals("direction_x direction_y inset_w inset_h root along across ring_radius distance")
+check("wheel: raw drag point always clears its target", Or(x >= w, y >= h),
+      x == 0, y == 0, w > 0, h > 0, counterexample=True)
+check("wheel: compact card stays above the caption reserve", y + 28 < 38 - 33,
+      y >= -44 - 13, y <= -44 + 13)
+# In wide layouts a petal is 88 x 52.8 at 1.12 scale or smaller.
+check("wheel: wide half extents include the chip and two points of gap",
+      w*w + h*h <= 10000, w >= 0, w <= RealVal("79.28"), h >= 0, h <= RealVal("59.568"))
+check("wheel: projection preserves squared length",
+      (w*x+h*y)**2 + (w*y-h*x)**2 == w*w+h*h, x*x + y*y == 1)
+# a and b are along and across the absolute pointer direction. The farthest
+# padded card corner has squared norm (distance + a)^2 + b^2.
+check("wheel: the outer limit leaves at least 166 points in the middle",
+      t - a >= 166, r >= 268, a >= 0, a*a + b*b <= 10000, t >= 0, t*t + b*b == r*r)
+check("wheel: padded card stays in the ring up to the computed limit",
+      (d+a)**2 + b*b <= r*r, t*t + b*b == r*r, a >= 0, d >= 0, d <= t-a)
+check("wheel: a petal center cannot be inside that padded card",
+      Not(And(x < w, y < h)), x >= 0, y >= 0, w >= 0, h >= 0, x*x + y*y == r*r, w*w + h*h <= r*r)
+
+# JPEG to PPM uses an exact, tightly packed three-byte row after an ASCII header.
+w, h, x, y, c, offset = Ints("rgb_width rgb_height rgb_x rgb_y rgb_channel header")
+rgb = [w > 0, h > 0, w*h <= 12000000, x >= 0, x < w, y >= 0, y < h, c >= 0, c <= 2,
+       offset >= 1, offset <= 64]
+end = offset + 3*w*h
+address = offset + 3*(w*y + x) + c
+check("WebP: three contiguous bytes per pixel fit after the PPM header",
+      And(address >= offset, address < end, end <= 36000064), *rgb)

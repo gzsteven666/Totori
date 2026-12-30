@@ -773,7 +773,32 @@ enum Properties {
                 }
             }
         }
-        print("PASS geometry")
+        // 先对上目标再越过它，换角度时文件和标签仍不能盖住放大后的文字框。
+        let model = FanModel()
+        for n in 1...24 {
+            model.configure(mode: .convert, items: Array(repeating: .moreFormats(.media), count: n), fileCount: 1)
+            let scale = FanModel.hoverScale(forCount: n), c = model.center
+            let w = model.petalWidth * scale, h = model.petalHeight * scale
+            let petals = (0..<n).map { i in
+                let p = model.petalCenter(i)
+                return CGRect(x: p.x - w/2, y: p.y - h/2, width: w, height: h)
+            }
+            for i in 0..<n { precondition(model.petalIndex(at: model.petalCenter(i)) == i) }
+            for radius in [0, model.radius * 0.5, model.radius, model.radius * 2] {
+                for i in 0..<72 {
+                    let point = PetalGeometry.point(index: i, count: 72, radius: radius, center: c)
+                    let hit = model.updatePointer(point)
+                    precondition(hit == model.petalIndex(at: point) && (radius == 0) == (hit == nil))
+                    let label = model.captionFrame
+                    precondition(label.width >= 90 && !petals.contains(where: label.intersects), "caption \(n)")
+                    guard let pointer = model.pointer else { continue }
+                    let p = model.previewPoint(at: pointer.point)
+                    let card = CGRect(x: p.x - 28, y: p.y - 28, width: 56, height: 56)
+                    precondition(!label.intersects(card) && !petals.contains(where: card.intersects), "card \(n) \(i)")
+                }
+            }
+        }
+        print("PASS geometry including 6912 preview positions")
     }
 
     static func spreadsheets(_ root: URL) throws {

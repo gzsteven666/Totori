@@ -36,16 +36,10 @@ struct FanView: View {
                     .animation(.easeOut(duration: 0.12), value: hasHot)
             }
             if let pointer = model.pointer {
-                draggedChip(at: pointer.point)
-                hand(at: pointer.point, angle: pointer.angle)
-                if !model.fileLabel.isEmpty {
-                    Text(model.fileLabel)
-                        .font(.system(size: Palette.TypeSize.micro, weight: .semibold))
-                        .foregroundStyle(Palette.textPrimary).padding(.horizontal, 4).padding(.vertical, 1)
-                        .background(Palette.surface, in: Capsule())
-                        .position(x: pointer.point.x, y: pointer.point.y + 18)
-                        .allowsHitTesting(false)
-                }
+                draggedChip(angle: pointer.angle)
+                    .position(model.previewPoint(at: pointer.point))
+                    .zIndex(2)
+                    .allowsHitTesting(false)
             }
             if let index = model.highlighted, model.items.indices.contains(index) {
                 selectionCaption(model.items[index])
@@ -73,14 +67,10 @@ struct FanView: View {
     }
 
     /// 我们自己画的小卡片：56×56，跟着指针走
-    private func draggedChip(at point: CGPoint) -> some View {
+    private func draggedChip(angle: Double) -> some View {
         ZStack {
-            // 先在卡片下方压一层柔光，遮住系统那张大拖影
-            RadialGradient(colors: [Palette.canvas.opacity(0.76), Palette.canvas.opacity(0)],
-                           center: .center, startRadius: 18, endRadius: 56)
-                .frame(width: 112, height: 112)
-                .allowsHitTesting(false)
-
+            RadialGradient(colors: [Palette.canvas.opacity(0.42), .clear], center: .center, startRadius: 18, endRadius: 53)
+                .frame(width: 106, height: 106)
             RoundedRectangle(cornerRadius: Palette.Radius.card, style: .continuous)
                 .fill(Palette.surface.opacity(0.96))
                 .overlay(
@@ -102,9 +92,15 @@ struct FanView: View {
                             .offset(y: model.fileLabel.isEmpty ? 0 : -6)
                     }
                 }
+            hand(angle: angle).scaleEffect(model.stacksPreview ? 0.86 : 1)
+            if !model.fileLabel.isEmpty {
+                Text(model.fileLabel)
+                    .font(.system(size: Palette.TypeSize.micro, weight: .semibold))
+                    .lineLimit(1).minimumScaleFactor(0.8).truncationMode(.middle)
+                    .foregroundStyle(Palette.textPrimary).padding(.horizontal, 3).padding(.vertical, 1)
+                    .background(Palette.surface, in: Capsule()).frame(maxWidth: 52).offset(y: 18)
+            }
         }
-        .position(point)
-        .allowsHitTesting(false)
     }
 
     // MARK: 冥滩：BT 手印
@@ -163,7 +159,7 @@ struct FanView: View {
     }
 
     /// 保持原图比例，手指向内收，接触点停在文件卡片边缘。
-    private func hand(at point: CGPoint, angle: Double) -> some View {
+    private func hand(angle: Double) -> some View {
         let phase = model.pawPhase
         let angle = Angle.radians(angle + .pi / 2)
         let hold = phase == .grasp || phase == .pull
@@ -183,8 +179,6 @@ struct FanView: View {
         .opacity(phase == .idle ? 0 : 1)
         .animation(reduced ? nil : .spring(response: 0.21, dampingFraction: 0.9), value: phase)
         .rotationEffect(angle)
-        .position(point)
-        .allowsHitTesting(false)
     }
 
     private var readingPill: some View {
@@ -203,7 +197,8 @@ struct FanView: View {
 
     /// 固定位置的选中说明：不挤压花瓣，也不参与命中
     private func selectionCaption(_ item: FanItem) -> some View {
-        VStack(spacing: 2) {
+        let caption = model.captionFrame
+        return VStack(spacing: 2) {
             Text(item.title)
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(Palette.textPrimary)
@@ -211,11 +206,11 @@ struct FanView: View {
                 .font(.system(size: Palette.TypeSize.caption))
                 .foregroundStyle(Palette.textSecondary)
         }
-        .frame(width: 148)
+        .frame(width: caption.width - 16)
         .multilineTextAlignment(.center)
         .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 8)
-        .padding(.vertical, 9)
+        .padding(.vertical, 6)
         .background(
             RoundedRectangle(cornerRadius: Palette.Radius.card, style: .continuous)
                 .fill(Palette.surface.opacity(0.95))
@@ -224,7 +219,8 @@ struct FanView: View {
                         .strokeBorder(Palette.line.opacity(0.55), lineWidth: 0.8)
                 )
         )
-        .position(model.center)
+        .position(x: caption.midX, y: caption.midY)
+        .zIndex(2)
         .allowsHitTesting(false)
         .accessibilityIdentifier("fan.selectionCaption")
         .animation(Palette.reduceMotion ? nil : .easeOut(duration: 0.12), value: item.title)
