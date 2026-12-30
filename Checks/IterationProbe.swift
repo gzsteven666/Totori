@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import ImageIO
 import PDFKit
 import CryptoKit
@@ -66,7 +67,7 @@ enum IterationProbe {
             try FileManager.default.copyItem(at: png, to: good)
             try Data("invalid".utf8).write(to: broken)
             let model = AppModel()
-            model.add(urls: [good, broken])
+            model.add(urls: [broken, good])
             model.selectedFormat = FormatCatalog.images.first { $0.ext == "jpg" }
             model.useSourceFolder = false
             model.outputDirectory = output
@@ -83,6 +84,26 @@ enum IterationProbe {
             expect(model.results.allSatisfy { $0.output?.pathExtension == "jpg" }, "重试沿用原批格式，不受当前选择变化影响")
             let generated = try FileManager.default.contentsOfDirectory(at: output, includingPropertiesForKeys: nil)
             expect(generated.count == 2 && firstOutput.map { try? digest($0) } == firstHash, "重试不重复生成或改变已成功文件")
+
+            expect(model.results.map(\.source) == [broken, good] &&
+                   RecentTasksStore.shared.records.first?.items.map(\.source) == [broken],
+                   "重试后主窗口保留原顺序，历史只记录重试项")
+
+            try Data("invalid".utf8).write(to: broken)
+            model.selectedFormat = FormatCatalog.images.first { $0.ext == "jpg" }
+            model.outputDirectory = folder.appendingPathComponent("retry-after-remove")
+            model.convertAll()
+            try await wait(model)
+            model.remove(model.files[1])
+            try Data(contentsOf: png).write(to: broken)
+            var samples = [Double]()
+            let observation = model.$progress.dropFirst().sink { samples.append($0) }
+            model.retryFailed()
+            try await wait(model)
+            observation.cancel()
+            expect(model.results.map(\.source) == [broken] && model.results.first?.ok == true &&
+                   samples.first == 0 && samples.last == 1 && samples == samples.sorted() &&
+                   samples.contains { $0 > 0 && $0 < 1 }, "移除成功项后重试，进度从零递增且含中间值 \(samples)")
 
             let cancelInput = folder.appendingPathComponent("cancel-input", isDirectory: true)
             let cancelOutput = folder.appendingPathComponent("cancel-output", isDirectory: true)

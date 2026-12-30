@@ -3,41 +3,33 @@ import SwiftUI
 /// 文件行右侧的状态徽标。固定 22×22，状态切换时行高不跳动。
 /// 转换中有进度时画进度环，没有时退回系统转圈。
 struct JobStateBadge: View {
-    let state: AppModel.JobState
-    var progress: Double?
+    let job: AppModel.Job
+
+    private var badge: (title: String, icon: String?, tint: Color, progress: Double?) {
+        switch job {
+        case .queued: return ("等待中", "clock", Palette.textSecondary, nil)
+        case .running(let value): return ("转换中", nil, Palette.textSecondary, value)
+        case .finished(let item):
+            if item.ok { return ("已完成", "checkmark.circle.fill", Palette.success, nil) }
+            if item.cancelled { return ("已取消", "pause.circle", Palette.textSecondary, nil) }
+            return ("失败", "exclamationmark.circle.fill", Palette.danger, nil)
+        }
+    }
 
     var body: some View {
+        let (title, icon, tint, progress) = badge
+        let percent = progress.map { "\(Int(($0 * 100).rounded()))%" } ?? ""
         ZStack {
-            switch state {
-            case .queued:
-                Image(systemName: "clock").foregroundStyle(Palette.textSecondary)
-            case .running:
-                if let progress, progress > 0.01 {
-                    ProgressRing(value: progress)
-                } else {
-                    ProgressView().controlSize(.small).scaleEffect(0.75)
-                }
-            case .succeeded:
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.success)
-            case .failed:
-                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Palette.danger)
-            case .cancelled:
-                Image(systemName: "pause.circle").foregroundStyle(Palette.textSecondary)
-            }
+            if let icon { Image(systemName: icon).foregroundStyle(tint) }
+            else if let progress, progress > 0.01 { ProgressRing(value: progress) }
+            else { ProgressView().controlSize(.small).scaleEffect(0.75) }
         }
         .font(.system(size: 16))
         .frame(width: 22, height: 22)
-        .help(helpText)
+        .help((progress ?? 0) > 0.01 ? "\(title) \(percent)" : title)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(state.rawValue)
-        .accessibilityValue(progress.map { "\(Int(($0 * 100).rounded()))%" } ?? "")
-    }
-
-    private var helpText: String {
-        if state == .running, let progress, progress > 0.01 {
-            return "\(state.rawValue) \(Int((progress * 100).rounded()))%"
-        }
-        return state.rawValue
+        .accessibilityLabel(title)
+        .accessibilityValue(percent)
     }
 }
 

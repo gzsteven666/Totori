@@ -8,7 +8,7 @@ enum WorkflowProbe {
 
         let base = URL(fileURLWithPath: "/totori-workflow-probe", isDirectory: true)
         func file(_ name: String) -> InputFile {
-            InputFile(url: base.appendingPathComponent(name + ".png"), kind: .image, size: 1024)
+            InputFile.make(base.appendingPathComponent(name + ".png"))
         }
         func success(_ input: InputFile) -> ConversionResult {
             ConversionResult(source: input.url,
@@ -19,6 +19,10 @@ enum WorkflowProbe {
         }
         func cancelled(_ input: InputFile) -> ConversionResult {
             ConversionResult(source: input.url, output: nil, error: nil, cancelled: true)
+        }
+
+        func jobs(_ items: [ConversionResult]) -> [URL: AppModel.Job] {
+            Dictionary(uniqueKeysWithValues: items.map { ($0.source, .finished($0)) })
         }
 
         let first = file("已完成一")
@@ -45,23 +49,22 @@ enum WorkflowProbe {
 
         let running = AppModel()
         running.files = [first, second]
-        running.results = [success(first)]
-        running.jobStates = [first.url: .succeeded, second.url: .running]
+        running.jobs = [first.url: .finished(success(first)), second.url: .running(0.75)]
         running.selectedFormat = jpeg
-        running.isConverting = true
+        running.activeCancellation = ConversionCancellation()
         running.progress = 0.375
         running.statusText = "合成运行状态"
         let runningResultIDs = running.results.map(\.id)
         let runningFileIDs = running.files.map(\.id)
-        let runningJobStates = running.jobStates
+        let runningJobStates = running.jobs
         expect(running.primaryAction == .working && !running.primaryActionEnabled,
                "处理中主操作禁用")
         running.performPrimaryAction()
         expect(running.isConverting && running.progress == 0.375 &&
                running.statusText == "合成运行状态" && running.results.map(\.id) == runningResultIDs &&
-               running.files.map(\.id) == runningFileIDs && running.jobStates == runningJobStates,
+               running.files.map(\.id) == runningFileIDs && running.jobs == runningJobStates,
                "处理中重复执行主操作不改当前运行状态或结果")
-        running.cancelRequested = true
+        running.cancelConversion()
         expect(running.primaryAction == .working && !running.primaryActionEnabled,
                "正在取消期间仍禁用主操作")
         running.performPrimaryAction()
@@ -71,8 +74,7 @@ enum WorkflowProbe {
 
         let failedBatch = AppModel()
         failedBatch.files = [first, broken]
-        failedBatch.results = [success(first), failure(broken)]
-        failedBatch.jobStates = [first.url: .succeeded, broken.url: .failed]
+        failedBatch.jobs = jobs([success(first), failure(broken)])
         failedBatch.selectedFormat = nil
         expect(failedBatch.primaryAction == .retry && failedBatch.primaryActionEnabled,
                "部分失败优先重试且不依赖当前目标格式")
@@ -85,8 +87,7 @@ enum WorkflowProbe {
 
         let interrupted = AppModel()
         interrupted.files = [first, broken, stopped]
-        interrupted.results = [success(first), failure(broken), cancelled(stopped)]
-        interrupted.jobStates = [first.url: .succeeded, broken.url: .failed, stopped.url: .cancelled]
+        interrupted.jobs = jobs([success(first), failure(broken), cancelled(stopped)])
         interrupted.selectedFormat = nil
         expect(interrupted.primaryAction == .resume && interrupted.primaryActionEnabled,
                "失败与取消并存时继续未完成且不依赖当前格式")
@@ -99,8 +100,7 @@ enum WorkflowProbe {
 
         let completed = AppModel()
         completed.files = [first, second]
-        completed.results = [success(first), success(second)]
-        completed.jobStates = [first.url: .succeeded, second.url: .succeeded]
+        completed.jobs = jobs([success(first), success(second)])
         completed.selectedFormat = nil
         expect(completed.primaryAction == .reveal && completed.primaryActionEnabled,
                "全部成功后查看结果且不依赖当前目标格式")
@@ -140,14 +140,50 @@ enum WorkflowProbe {
 
         let remainingNew = AppModel()
         remainingNew.files = [first, added]
-        remainingNew.results = [success(first)]
-        remainingNew.jobStates = [first.url: .succeeded]
+        remainingNew.jobs = jobs([success(first)])
         remainingNew.selectedFormat = jpeg
         remainingNew.remove(first)
         expect(remainingNew.primaryAction == .start && remainingNew.primaryActionEnabled &&
                remainingNew.pendingInputCount == 1 && remainingNew.results.isEmpty,
                "移除旧结果只剩新输入时恢复首次开始语义")
 
+        // 穷举三个槽位的四种状态和全部移除子集，按保留下来的输入定义期望结果。
+        let inputs = [first, second, broken]
+        for states in 0..<64 {
+            let slots = inputs.enumerated().map { i, file -> ConversionResult? in
+                switch (states >> (i * 2)) & 3 {
+                case 1: return success(file)
+                case 2: return failure(file)
+                case 3: return cancelled(file)
+                default: return nil
+                }
+            }
+            for mask in 0..<8 {
+                let model = AppModel()
+                model.files = inputs
+                model.jobs = jobs(slots.compactMap { $0 })
+                let survivors = inputs.indices.filter { mask & (1 << $0) == 0 }
+                let results = survivors.compactMap { slots[$0] }
+                let removed = inputs.indices.filter { !survivors.contains($0) }.map { inputs[$0].id }
+                model.remove(ids: Set(removed + [added.id]))
+                let failures = results.filter { $0.error != nil }.count
+                let cancellations = results.filter(\.cancelled).count
+                let pending = survivors.count - results.count
+                let expected: MainTaskAction
+                if results.isEmpty { expected = .start }
+                else if cancellations > 0 { expected = .resume }
+                else if failures > 0 { expected = .retry }
+                else { expected = pending > 0 ? .newBatch : .reveal }
+                guard model.files.map(\.id) == survivors.map({ inputs[$0].id }),
+                      model.results.map(\.id) == results.map(\.id), model.pendingInputCount == pending,
+                      model.failedCount == failures, model.cancelledCount == cancellations,
+                      model.primaryAction == expected else {
+                    expect(false, "移除后顺序、计数或主操作不一致 states=\(states) mask=\(mask)")
+                    return expect.finish()
+                }
+            }
+        }
+        expect(true, "穷举 512 种结果与移除组合，顺序、计数和主操作一致")
         return expect.finish()
     }
 }

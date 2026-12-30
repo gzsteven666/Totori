@@ -14,7 +14,6 @@ struct ContentView: View {
     @State private var previewItems: [URL] = []
     @State private var fileListFocusRequest = 0
     @State private var dragShortcutHint = KeyMap.conversionDragHint
-    @State private var impactSources: [FileMetadataSnapshot] = []
     @AppStorage("totori.convertQuality") private var convertQuality = ""
     @AppStorage("totori.theme") private var themeRaw: String = FanTheme.forest.rawValue
     private var theme: FanTheme { FanTheme(rawValue: themeRaw) ?? .forest }
@@ -22,19 +21,13 @@ struct ContentView: View {
     private var defaultQualityTitle: String {
         CompressionPreset(rawValue: convertQuality)?.title ?? "标准"
     }
-    private var selectedFileCount: Int {
-        model.files.filter { selection.ids.contains($0.id) }.count
-    }
+    private var hasPartialSelection: Bool { !selection.ids.isEmpty && selection.ids.count < model.files.count }
     private var saveLocation: String {
         model.useSourceFolder ? "原文件所在文件夹" : model.outputDirectory.path
     }
-    private var impactRequest: [String] {
-        model.files.map { $0.url.path } + ["revision:\(model.metadataRevision)"]
-    }
     private var actionNote: String? {
-        if model.primaryAction == .start {
-            return selectedFileCount > 0 && selectedFileCount < model.files.count
-                ? "主按钮转换全部 \(model.files.count) 个；仅处理所选请点“转换所选 \(selectedFileCount) 个”" : nil
+        if model.primaryAction == .start && hasPartialSelection {
+            return "主按钮转换全部 \(model.files.count) 个；仅处理所选请点“转换所选 \(selection.ids.count) 个”"
         }
         return model.primaryActionNote
     }
@@ -70,16 +63,12 @@ struct ContentView: View {
         }
         .onReceive(model.$files) { files in
             selection.prune(files.map(\.id))
-            previewItems = previewItems.filter { url in files.contains { $0.url == url } }
-            if let previewURL, !files.contains(where: { $0.url == previewURL }) { self.previewURL = nil }
+            guard !previewItems.isEmpty || previewURL != nil else { return }
+            let available = Set(files.map(\.url))
+            previewItems.removeAll { !available.contains($0) }
+            if let previewURL, !available.contains(previewURL) { self.previewURL = nil }
         }
         .quickLookPreview($previewURL, in: previewItems)
-        .task(id: impactRequest) {
-            impactSources = []
-            let values = await ConversionImpact.read(model.files.map(\.url))
-            guard !Task.isCancelled else { return }
-            impactSources = values
-        }
     }
 
     private var header: some View {
@@ -154,7 +143,7 @@ struct ContentView: View {
                 Text("同类文件可批量转换，原文件会保留")
                     .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
             }
-            Button("选择文件…") { pickFiles() }
+            Button("选择文件…") { choose() }
                 .buttonStyle(BrandPrimaryButtonStyle()).accessibilityIdentifier("import.choose")
             Text(dragShortcutHint)
                 .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
@@ -180,7 +169,7 @@ struct ContentView: View {
             Text(isTargeted ? "松手添加到列表" : "可继续拖入同类文件")
                 .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
             Spacer()
-            Button("添加文件…") { pickFiles() }.controlSize(.small)
+            Button("添加文件…") { choose() }.controlSize(.small)
                 .focusable().focused($focusedControl, equals: .addFiles)
                 .accessibilityIdentifier("import.choose")
             Button("清空") { model.clear() }.buttonStyle(.plain)
@@ -197,14 +186,17 @@ struct ContentView: View {
             ScrollView {
               LazyVStack(spacing: 0) {
                 ForEach(model.files) { file in
+                    let job = model.jobs[file.url]
+                    let result = job?.result
+                    let selected = selection.ids.contains(file.id)
                     HStack(spacing: 12) {
                         Button { selectFileRow(file) } label: {
-                            Image(systemName: selection.ids.contains(file.id) ? "checkmark.square.fill" : "square")
+                            Image(systemName: selected ? "checkmark.square.fill" : "square")
                                 .foregroundStyle(Palette.brand).frame(width: 22)
                         }
                         .buttonStyle(.plain).help("选择文件；⌘ 点击多选，⇧ 点击范围选择")
                         .accessibilityLabel("选择 \(file.name)")
-                        .accessibilityValue(selection.ids.contains(file.id) ? "已选" : "未选")
+                        .accessibilityValue(selected ? "已选" : "未选")
                         .accessibilityIdentifier("file.select.\(file.id)")
                         FileRowThumbnail(url: file.url, kind: file.kind, revision: model.metadataRevision)
                         VStack(alignment: .leading, spacing: 3) {
@@ -212,35 +204,30 @@ struct ContentView: View {
                                 .foregroundStyle(Palette.textPrimary).lineLimit(1).truncationMode(.middle)
                                 .help(file.url.path)
                             FileSummaryLabel(url: file.url, revision: model.metadataRevision)
-                            if let summary = model.results.first(where: { $0.source == file.url })?.outputSummary {
+                            if let summary = result?.outputSummary {
                                 Text(summary.text).font(.system(size: Palette.TypeSize.caption)).monospacedDigit()
                                     .foregroundStyle(summary.isSmaller ? Palette.success : Palette.textSecondary)
                                     .fixedSize(horizontal: false, vertical: true)
                                     .accessibilityIdentifier("file.outputSummary.\(file.id)")
                             }
-                            if let result = model.results.first(where: { $0.source == file.url }), let error = result.error {
+                            if let error = result?.error {
                                 Text(error).font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.danger)
                                     .lineLimit(2).help(error)
                             }
                         }
                         Spacer(minLength: 12)
-                        if let state = model.jobStates[file.url] {
-                            JobStateBadge(state: state, progress: model.fileProgress[file.url])
-                        }
+                        if let job { JobStateBadge(job: job) }
                         Button {
-                            applyFileSelection(file.id, extend: false)
+                            selection.select(file.id, order: model.files.map(\.id))
                             showPreview(file)
                         } label: { Image(systemName: "eye") }
                             .buttonStyle(.plain).foregroundStyle(Palette.textSecondary)
                             .help("快速查看原文件（空格）")
                             .accessibilityLabel("快速查看 \(file.name)")
                             .accessibilityIdentifier("file.preview.\(file.id)")
-                        if let output = model.results.first(where: { $0.source == file.url })?.output {
+                        if let output = result?.output {
                             Button("对比结果") {
-                                let pairs = model.results.compactMap { result in
-                                    result.output.map { OutputComparison(source: result.source, output: $0) }
-                                }
-                                ComparisonWindow.shared.present(pairs: pairs, selectedOutput: output)
+                                ComparisonWindow.shared.present(pairs: model.results.compactMap(\.comparison), selectedOutput: output)
                             }
                                 .buttonStyle(.plain)
                                 .font(.system(size: Palette.TypeSize.caption, weight: .medium))
@@ -261,7 +248,7 @@ struct ContentView: View {
                         }
                     }
                     .padding(.vertical, 12).padding(.horizontal, 10)
-                    .background(selection.ids.contains(file.id) ? Palette.brandSoft.opacity(0.65) : Color.clear)
+                    .background(selected ? Palette.brandSoft.opacity(0.65) : Color.clear)
                     .clipShape(RoundedRectangle(cornerRadius: Palette.Radius.control))
                     .contentShape(Rectangle()).onTapGesture { selectFileRow(file) }
                     .accessibilityElement(children: .contain)
@@ -269,9 +256,8 @@ struct ContentView: View {
                     .contextMenu {
                         Button("快速查看") { showPreview(file) }
                         Button("在访达中显示") { NSWorkspace.shared.activateFileViewerSelecting([file.url]) }
-                        Button(selection.ids.contains(file.id) && selection.ids.count > 1 ? "移除选中的 \(selection.ids.count) 个文件" : "从列表移除") {
-                            if selection.ids.contains(file.id) { removeSelectedFiles() }
-                            else { model.remove(file) }
+                        Button(selected && selection.ids.count > 1 ? "移除选中的 \(selection.ids.count) 个文件" : "从列表移除") {
+                            model.remove(ids: selected ? selection.ids : [file.id])
                         }.disabled(model.isConverting)
                     }
                     Divider().overlay(Palette.line.opacity(0.35))
@@ -286,12 +272,15 @@ struct ContentView: View {
             }) { action in
                 switch action {
                 case .preview: showPreview()
-                case .remove: removeSelectedFiles()
+                case .remove:
+                    if !model.isConverting { model.remove(ids: selection.ids) }
                 case .selectAll:
                     selection.selectAll(model.files.map(\.id))
                 case .clear: selection.clear()
                 case let .move(step, extend):
-                    if let target = moveFileSelection(by: step, extend: extend) { proxy.scrollTo(target, anchor: .center) }
+                    if let target = selection.move(step, order: model.files.map(\.id), extend: extend) {
+                        proxy.scrollTo(target, anchor: .center)
+                    }
                 }
             })
             HStack {
@@ -315,26 +304,9 @@ struct ContentView: View {
     /// 行选择保留独立的预览/对比/移除按钮；范围按当前列表顺序计算。
     private func selectFileRow(_ file: InputFile) {
         let modifiers = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
-        applyFileSelection(file.id, extend: modifiers.contains(.shift), toggle: modifiers.contains(.command))
+        selection.select(file.id, order: model.files.map(\.id), extend: modifiers.contains(.shift), toggle: modifiers.contains(.command))
         focusedControl = nil
         fileListFocusRequest += 1
-    }
-
-    private func applyFileSelection(_ id: UUID, extend: Bool, toggle: Bool = false) {
-        selection.select(id, order: model.files.map(\.id), extend: extend, toggle: toggle)
-    }
-
-    /// 键盘换项后返回目标 ID，由 ScrollViewReader 把目标滚入视野。
-    private func moveFileSelection(by step: Int, extend: Bool) -> UUID? {
-        selection.move(step, order: model.files.map(\.id), extend: extend)
-    }
-
-    /// 批量移除只更新列表引用；转换中与单项移除使用同一保护。
-    private func removeSelectedFiles() {
-        guard !model.isConverting else { return }
-        let files = model.files.filter { selection.ids.contains($0.id) }
-        for file in files { model.remove(file) }
-        selection.clear()
     }
 
     /// 多选时只预览选中组；眼睛按钮先选中单项，右键未选行只预览该行。
@@ -345,7 +317,7 @@ struct ContentView: View {
     }
 
     private var options: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 0) {
             if model.supportsSpreadsheetPDFLayout {
                 HStack(spacing: 12) {
                     Text("Excel 排版").font(.system(size: Palette.TypeSize.label)).foregroundStyle(Palette.textSecondary)
@@ -359,7 +331,7 @@ struct ContentView: View {
                     Text("适配页宽：A4 横向，1 页宽，高度自动")
                         .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
                     Spacer(minLength: 0)
-                }
+                }.padding(.bottom, 10)
             }
             HStack(alignment: .top, spacing: 12) {
                 Text("输出格式").font(.system(size: Palette.TypeSize.label)).foregroundStyle(Palette.textSecondary)
@@ -368,7 +340,7 @@ struct ContentView: View {
                     formatSelector
                     HStack(spacing: 12) {
                         if let format = model.selectedFormat {
-                            Text(format.ext == "jpg" && format.kind == .image ? "有损，适合照片" : format.hint)
+                            Text(format.conversionHint)
                                 .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
                                 .lineLimit(1).layoutPriority(-1).help(format.hint)
                         }
@@ -389,23 +361,16 @@ struct ContentView: View {
                         }
                     }
                 }
-            }
+            }.padding(.bottom, 10)
             if let format = model.selectedFormat {
-                let impact = ConversionImpact.text(format: format, sources: impactSources)
-                let generic = format.ext == "jpg" && format.kind == .image ? "有损，适合照片" : format.hint
-                if impact != generic {
-                    Label(impact, systemImage: "info.circle")
-                        .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("conversion.impact")
-                }
+                ConversionImpactLabel(input: .main(model.files, revision: model.metadataRevision), format: format).equatable()
             }
             HStack(spacing: 12) {
                 Text("保存到").font(.system(size: Palette.TypeSize.label)).foregroundStyle(Palette.textSecondary)
                     .frame(width: 60, alignment: .leading)
                 Menu {
                     Button("原文件所在文件夹") { model.useSourceFolder = true }
-                    Button("选择文件夹…") { pickOutputDirectory() }
+                    Button("选择文件夹…") { choose(directory: true) }
                 } label: {
                     Label(saveLocation, systemImage: "folder").font(.system(size: Palette.TypeSize.label))
                         .lineLimit(1).truncationMode(.middle)
@@ -420,20 +385,21 @@ struct ContentView: View {
     /// 格式不多（≤ 12 个，窄窗口会折成两行）时直接排成胶囊，一眼看全；格式再多才退回下拉框。
     @ViewBuilder
     private var formatSelector: some View {
-        if model.availableFormats.count <= 12 {
-            FormatChips(formats: model.availableFormats, selection: $model.selectedFormat)
+        let formats = model.availableFormats
+        if formats.count <= 12 {
+            FormatChips(formats: formats, selection: $model.selectedFormat)
                 .focusable().focused($focusedControl, equals: .outputFormat)
         } else {
             Picker("输出格式", selection: $model.selectedFormat) {
-                ForEach(model.availableFormats) { format in Text(format.name).tag(Optional(format)) }
-            }.labelsHidden().frame(width: 140).disabled(model.availableFormats.isEmpty)
+                ForEach(formats) { format in Text(format.name).tag(Optional(format)) }
+            }.labelsHidden().frame(width: 140)
                 .focusable().focused($focusedControl, equals: .outputFormat)
         }
     }
 
     /// 转换前底部左侧给出本批的去向，不再重复顶部已有的“N 个文件”。
     private var footerSummary: String {
-        guard !model.isConverting, model.results.isEmpty, !model.files.isEmpty,
+        guard !model.isConverting, model.jobs.isEmpty, !model.files.isEmpty,
               let format = model.selectedFormat else { return model.taskSummary }
         let place = model.useSourceFolder ? "原文件所在文件夹" : model.outputDirectory.lastPathComponent
         return "将转换为 \(format.name) · 保存到 \(place)"
@@ -459,10 +425,10 @@ struct ContentView: View {
                         Button(model.cancelRequested ? "取消中…" : "取消任务") { model.cancelConversion() }
                             .disabled(model.cancelRequested).accessibilityIdentifier("task.cancel")
                             .focusable().focused($focusedControl, equals: .cancel)
-                    } else if !model.results.isEmpty {
+                    } else if !model.jobs.isEmpty {
                         if model.primaryAction == .reveal {
                             Button("新建一批") { model.clear() }.accessibilityIdentifier("task.newBatch")
-                        } else if model.results.contains(where: \.ok) {
+                        } else if model.succeededCount > 0 {
                             Button("查看已完成") { model.revealLastOutput() }
                         }
                         Menu {
@@ -478,8 +444,8 @@ struct ContentView: View {
                             .menuStyle(.borderlessButton).fixedSize().help("其他转换操作")
                             .accessibilityLabel("其他转换操作")
                     }
-                    if !model.isConverting && selectedFileCount > 0 && selectedFileCount < model.files.count {
-                        Button("转换所选 \(selectedFileCount) 个") { model.convertSelected(ids: selection.ids) }
+                    if !model.isConverting && hasPartialSelection {
+                        Button("转换所选 \(selection.ids.count) 个") { model.convertSelected(ids: selection.ids) }
                             .disabled(model.selectedFormat == nil)
                             .help("按当前设置开始新批次，仅处理所选文件；替换上次批次状态，磁盘文件保留")
                             .accessibilityIdentifier("task.selected")
@@ -500,20 +466,14 @@ struct ContentView: View {
 
     // MARK: 动作
 
-    private func pickFiles() {
+    private func choose(directory: Bool = false) {
         let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = false
-        panel.canChooseFiles = true
-        if panel.runModal() == .OK { model.add(urls: panel.urls) }
-    }
-
-    private func pickOutputDirectory() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        if panel.runModal() == .OK, let url = panel.url {
+        panel.canChooseDirectories = directory
+        panel.canChooseFiles = !directory
+        panel.allowsMultipleSelection = !directory
+        guard panel.runModal() == .OK else { return }
+        if !directory { model.add(urls: panel.urls) }
+        else if let url = panel.url {
             model.outputDirectory = url
             model.useSourceFolder = false
         }

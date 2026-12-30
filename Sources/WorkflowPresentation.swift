@@ -7,21 +7,16 @@ enum MainTaskAction: Equatable {
 
 @MainActor
 extension AppModel {
-    /// 按 URL 判断尚未进入结果集的输入，添加文件后不能继续只展示旧结果。
-    var pendingInputCount: Int {
-        let completed = Set(results.map(\.source))
-        return files.filter { !completed.contains($0.url) }.count
-    }
-
+    var pendingInputCount: Int { files.count - succeededCount - unfinishedCount }
     var unfinishedCount: Int { failedCount + cancelledCount }
 
     var primaryAction: MainTaskAction {
         if isConverting { return .working }
-        if files.isEmpty || results.isEmpty { return .start }
+        if files.isEmpty || jobs.isEmpty { return .start }
         if cancelledCount > 0 { return .resume }
         if failedCount > 0 { return .retry }
         if pendingInputCount > 0 { return .newBatch }
-        return results.contains(where: \.ok) ? .reveal : .start
+        return .reveal
     }
 
     var primaryActionTitle: String {
@@ -40,16 +35,12 @@ extension AppModel {
         switch primaryAction {
         case .working: return false
         case .start, .newBatch: return !files.isEmpty && selectedFormat != nil
-        case .retry: return failedCount > 0
-        case .resume: return unfinishedCount > 0
-        case .reveal: return results.contains(where: \.ok)
+        case .retry, .resume, .reveal: return true
         }
     }
 
     var primaryActionNote: String? {
         switch primaryAction {
-        case .start:
-            return nil
         case .newBatch:
             return "将转换列表中全部 \(files.count) 个文件，已完成项也会重新生成"
         case .retry, .resume:
@@ -62,12 +53,11 @@ extension AppModel {
     var taskSummary: String {
         if isConverting { return statusText }
         if files.isEmpty { return "准备好文件，就可以开始" }
-        if results.isEmpty { return "已添加 \(files.count) 个文件" }
-        let succeeded = results.filter(\.ok).count
-        if cancelledCount > 0 { return "已取消：完成 \(succeeded) · 失败 \(failedCount) · 未完成 \(cancelledCount)" }
-        if failedCount > 0 { return "处理结束：完成 \(succeeded) · 失败 \(failedCount)" }
-        if pendingInputCount > 0 { return "已完成 \(succeeded) 个 · 待转换 \(pendingInputCount) 个" }
-        return "已完成 \(succeeded) 个文件"
+        if jobs.isEmpty { return "已添加 \(files.count) 个文件" }
+        if cancelledCount > 0 { return "已取消：完成 \(succeededCount) · 失败 \(failedCount) · 未完成 \(cancelledCount)" }
+        if failedCount > 0 { return "处理结束：完成 \(succeededCount) · 失败 \(failedCount)" }
+        if pendingInputCount > 0 { return "已完成 \(succeededCount) 个 · 待转换 \(pendingInputCount) 个" }
+        return "已完成 \(succeededCount) 个文件"
     }
 
     /// 工作中的重复按键没有副作用；完成态默认查看，重新转换需显式选择。

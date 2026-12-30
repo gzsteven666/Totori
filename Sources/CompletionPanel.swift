@@ -11,49 +11,47 @@ struct OutputComparison: Sendable {
 final class CompletionPanel {
     static let shared = CompletionPanel()
 
-    struct Record {
-        let message: String
-        let outputs: [URL]
-        let detail: String?
-        let comparisons: [OutputComparison]
-        let retry: (() -> Void)?
-        let symbol: String
-    }
-
     private let panel = PanelKit()
 
     func present(message: String, outputs: [URL], detail: String?, comparisons: [OutputComparison] = [], retry: (() -> Void)? = nil,
                  symbol: String = "checkmark.circle.fill") {
-        let record = Record(message: message, outputs: outputs, detail: detail, comparisons: comparisons, retry: retry, symbol: symbol)
-        let content = CompletionView(record: record) { [weak self] in self?.panel.hide() }
+        let content = CompletionView(message: message, outputs: outputs, detail: detail, comparisons: comparisons,
+                                     retry: retry, symbol: symbol) { [weak self] in self?.panel.hide() }
         panel.show("Totori · 操作结果", width: 520, height: 360, id: "totori.completion", content: content)
     }
 }
 
 private struct CompletionView: View {
-    let record: CompletionPanel.Record
-    var close: () -> Void
+    let message: String
+    let outputs: [URL]
+    let detail: String?
+    let comparisons: [OutputComparison]
+    let retry: (() -> Void)?
+    let symbol: String
+    let close: () -> Void
+
     var body: some View {
+        let comparable = Set(comparisons.map(\.output))
         VStack(alignment: .leading, spacing: 12) {
-            Label(record.message, systemImage: record.symbol)
+            Label(message, systemImage: symbol)
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(Palette.textPrimary)
             ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    if let detail = record.detail {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    if let detail {
                         Text(detail).font(.system(size: Palette.TypeSize.label)).foregroundStyle(Palette.textSecondary)
                             .textSelection(.enabled)
                     }
-                    ForEach(record.outputs, id: \.self) { url in
+                    ForEach(outputs, id: \.self) { url in
                         VStack(alignment: .leading, spacing: 3) {
                             Text(url.lastPathComponent).font(.system(size: Palette.TypeSize.label, weight: .medium))
                             FileSummaryLabel(url: url)
                             Text(url.deletingLastPathComponent().path)
                                 .font(.system(size: Palette.TypeSize.micro)).foregroundStyle(Palette.textSecondary)
                                 .lineLimit(2).textSelection(.enabled)
-                            if let pair = record.comparisons.first(where: { $0.output == url }) {
+                            if comparable.contains(url) {
                                 Button("对比结果") {
-                                    ComparisonWindow.shared.present(pairs: record.comparisons, selectedOutput: pair.output)
+                                    ComparisonWindow.shared.present(pairs: comparisons, selectedOutput: url)
                                 }
                                     .controlSize(.small)
                             }
@@ -62,14 +60,14 @@ private struct CompletionView: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack {
-                if !record.outputs.isEmpty {
+                if !outputs.isEmpty {
                     Button("在访达中显示") {
-                        NSWorkspace.shared.activateFileViewerSelecting(record.outputs)
+                        NSWorkspace.shared.activateFileViewerSelecting(outputs)
                     }
                     .accessibilityIdentifier("completion.reveal")
                 }
                 Spacer()
-                if let retry = record.retry {
+                if let retry {
                     Button("重试失败项") { close(); retry() }
                         .help("只重试失败项，沿用本次任务设置")
                 }

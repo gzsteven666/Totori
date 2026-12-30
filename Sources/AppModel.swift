@@ -1,37 +1,27 @@
 import SwiftUI
-import UniformTypeIdentifiers
-import QuickLook
-
-// MARK: - 状态模型
 
 struct InputFile: Identifiable, Hashable {
     let id = UUID()
     let url: URL
     let kind: FileKind
-    let size: Int64
-
     var name: String { url.lastPathComponent }
 
-    var sizeText: String {
-        ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
-    }
-
     static func make(_ url: URL) -> InputFile {
-        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        return InputFile(url: url, kind: FormatCatalog.kind(of: url), size: Int64(size))
+        InputFile(url: url, kind: FormatCatalog.kind(of: url))
     }
 }
 
-struct ConversionResult: Identifiable, Sendable {
+struct ConversionResult: Identifiable, Sendable, Equatable {
     let id = UUID()
     let source: URL
-    var output: URL? = nil
-    var error: String? = nil
+    var output: URL?
+    var error: String?
     var keptOriginal = false
-    var cancelled: Bool = false
-    var outputSummary: ConversionOutputSummary? = nil
+    var cancelled = false
+    var outputSummary: ConversionOutputSummary?
 
     var ok: Bool { output != nil }
+    var comparison: OutputComparison? { output.map { OutputComparison(source: source, output: $0) } }
 }
 
 @MainActor
@@ -49,37 +39,56 @@ final class AppModel: ObservableObject {
         .urls(for: .downloadsDirectory, in: .userDomainMask).first
         ?? URL(fileURLWithPath: NSHomeDirectory())
 
-    @Published var isConverting = false
+    @Published var importNotice: String?
     @Published var progress: Double = 0
     @Published var statusText = "把文件拖进窗口，或点「选择文件」"
-    @Published var results: [ConversionResult] = []
-    @Published var jobStates: [URL: JobState] = [:]
-    /// 正在转换的文件各自的进度（0…1），行内进度环用；完成或取消后清除。
-    @Published var fileProgress: [URL: Double] = [:]
-    @Published var cancelRequested = false
-    @Published var metadataRevision = 0
+    @Published var activeCancellation: ConversionCancellation? {
+        didSet { metadataRevision += 1 }
+    }
+    private(set) var metadataRevision = 0
+    var isConverting: Bool { activeCancellation != nil }
+    var cancelRequested: Bool { activeCancellation?.isCancelled == true }
 
-    enum JobState: String {
-        case queued = "等待中", running = "转换中", succeeded = "已完成", failed = "失败", cancelled = "已取消"
+    enum Job: Equatable {
+        case queued, running(Double?), finished(ConversionResult)
+
+        var result: ConversionResult? {
+            if case .finished(let item) = self { return item }
+            return nil
+        }
     }
 
-    /// 重试使用原批次的格式、目录和参数，避免设置改动让同一批结果不一致。
-    struct BatchPlan {
-        let jobs: [InputFile]
+    /// 按 URL 原地更新，随 files、进度或任务状态一起发布。列表顺序始终由 files 决定。
+    var jobs: [URL: Job] = [:] {
+        didSet { cachedCounts = nil }
+    }
+    var results: [ConversionResult] { files.compactMap { jobs[$0.url]?.result } }
+    private var cachedCounts: (succeeded: Int, failed: Int, cancelled: Int)?
+    private var counts: (succeeded: Int, failed: Int, cancelled: Int) {
+        if let cachedCounts { return cachedCounts }
+        var total = (succeeded: 0, failed: 0, cancelled: 0)
+        for case .finished(let item) in jobs.values {
+            if item.ok { total.succeeded += 1 }
+            else if item.cancelled { total.cancelled += 1 }
+            else { total.failed += 1 }
+        }
+        cachedCounts = total
+        return total
+    }
+    var succeededCount: Int { counts.succeeded }
+    var failedCount: Int { counts.failed }
+    var cancelledCount: Int { counts.cancelled }
+
+    /// 新增输入没有任务，重试只处理当前列表内仍未成功的项，并沿用原参数。
+    private struct BatchPlan {
         let format: OutputFormat
-        let targets: [UUID: URL]
+        let directory: URL?
         let stripMetadata: Bool
         let options: CompressionOptions
     }
-    var lastPlan: BatchPlan?
-    var activeCancellation: ConversionCancellation?
-    var activeRun: UUID?
+    private var lastPlan: BatchPlan?
+    private var activeGroup = 0..<0
 
-    var failedCount: Int { results.filter { !$0.ok && !$0.cancelled }.count }
-    var cancelledCount: Int { results.filter(\.cancelled).count }
-
-
-    // 选中的文件属于哪一类（取第一个文件的类型）
     var currentKind: FileKind? { files.first?.kind }
 
     var supportsSpreadsheetPDFLayout: Bool {
@@ -95,24 +104,10 @@ final class AppModel: ObservableObject {
         return result
     }
 
-    @Published var importNotice: String?
-
-    /// 统一在增删后校验选择与计数（P1-01）
-    func reconcileSelection() {
+    private func reconcileSelection() {
         let formats = availableFormats
-        if formats.isEmpty {
-            selectedFormat = nil
-        } else if let current = selectedFormat,
-                  let matched = formats.first(where: { $0.ext == current.ext }) {
-            selectedFormat = matched
-        } else {
-            selectedFormat = formats.first
-        }
-        if !isConverting {
-            statusText = files.isEmpty
-                ? "把文件拖进窗口，或点「选择文件」"
-                : "已选 \(files.count) 个文件"
-        }
+        selectedFormat = formats.first { $0.ext == selectedFormat?.ext } ?? formats.first
+        statusText = files.isEmpty ? "把文件拖进窗口，或点「选择文件」" : "已选 \(files.count) 个文件"
     }
 
     func add(urls: [URL]) {
@@ -123,43 +118,33 @@ final class AppModel: ObservableObject {
         var seen = Set(files.map(\.url))
         var accepted: [InputFile] = []
         var rejected: [String] = []
-        // 批次类型以已有文件为准；空列表时以本批第一个可识别文件为准
-        var reference: FileKind? = files.first?.kind
-
         for url in urls {
+            let name = url.lastPathComponent
             if seen.contains(url) {
-                rejected.append("\(url.lastPathComponent)：重复")
+                rejected.append("\(name)：重复")
                 continue
             }
             var isDir: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir),
-                  !isDir.boolValue else {
-                rejected.append("\(url.lastPathComponent)：不是文件")
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
+                rejected.append("\(name)：不是文件")
                 continue
             }
             let file = InputFile.make(url)
             guard file.kind != .unknown else {
                 let ext = url.pathExtension.isEmpty ? "无扩展名" : ".\(url.pathExtension)"
-                rejected.append("\(url.lastPathComponent)：不支持的类型 \(ext)")
+                rejected.append("\(name)：不支持的类型 \(ext)")
                 continue
             }
-            if reference == nil { reference = file.kind }
-            guard file.kind == reference else {
-                rejected.append("\(url.lastPathComponent)：类型与这一批不一致（本批是\(reference!.title)）")
+            if let kind = currentKind ?? accepted.first?.kind, file.kind != kind {
+                rejected.append("\(name)：类型与这一批不一致（本批是\(kind.title)）")
                 continue
             }
-            seen.insert(url)          // 批内去重（P2-01）
+            seen.insert(url)
             accepted.append(file)
         }
-
         files.append(contentsOf: accepted)
         reconcileSelection()
-        if !accepted.isEmpty {
-            statusText = "已选 \(files.count) 个文件"
-        }
-        importNotice = rejected.isEmpty
-            ? nil
-            : "未导入 \(rejected.count) 个文件：\n" + rejected.joined(separator: "\n")
+        importNotice = rejected.isEmpty ? nil : "未导入 \(rejected.count) 个文件：\n" + rejected.joined(separator: "\n")
     }
 
     func clear() {
@@ -167,149 +152,120 @@ final class AppModel: ObservableObject {
             importNotice = "正在转换，先等这一批结束"
             return
         }
+        jobs.removeAll()
         files.removeAll()
-        results.removeAll()
-        jobStates.removeAll()
-        fileProgress.removeAll()
-        lastPlan = nil
         metadataRevision += 1
-        selectedFormat = nil
+        lastPlan = nil
         taskQuality = .defaults
         spreadsheetPDFLayout = .original
         importNotice = nil
         progress = 0
-        statusText = "把文件拖进窗口，或点「选择文件」"
+        reconcileSelection()
     }
 
-    func remove(_ file: InputFile) {
+    func remove(_ file: InputFile) { remove(ids: [file.id]) }
+
+    func remove(ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
         guard !isConverting else {
             importNotice = "正在转换，先等这一批结束"
             return
         }
-        files.removeAll { $0.id == file.id }
-        results.removeAll { $0.source == file.url }
-        jobStates.removeValue(forKey: file.url)
+        files.removeAll { file in
+            guard ids.contains(file.id) else { return false }
+            jobs[file.url] = nil
+            return true
+        }
         reconcileSelection()
-        if files.isEmpty { selectedFormat = nil }
     }
 
-    func targetDirectory(for file: InputFile) -> URL {
-        useSourceFolder ? file.url.deletingLastPathComponent() : outputDirectory
-    }
+    /// 空选择和过期 ID 不会触发整批转换。
+    func convertAll() { beginBatch(files) }
+    func convertSelected(ids: Set<UUID>) { beginBatch(files.filter { ids.contains($0.id) }) }
 
-    /// 主按钮始终处理全部文件；列表选择只通过显式的“转换所选”入口生效。
-    func convertAll() { beginBatch(jobs: files) }
-
-    /// 从当前列表筛选选择集合，过期 ID 和空选择不会误触发整批转换。
-    func convertSelected(ids: Set<UUID>) {
-        beginBatch(jobs: files.filter { ids.contains($0.id) })
-    }
-
-    /// 固定新批次的范围与参数。新批次替换上次状态，但不删除磁盘上的任何文件。
-    func beginBatch(jobs: [InputFile]) {
-        guard !isConverting, let format = selectedFormat, !jobs.isEmpty else { return }
+    private func beginBatch(_ inputs: [InputFile]) {
+        guard !isConverting, let format = selectedFormat, !inputs.isEmpty else { return }
         var options = format.supportsTaskQuality ? taskQuality.options : .none
         if supportsSpreadsheetPDFLayout { options.spreadsheetPDFLayout = spreadsheetPDFLayout }
-        let plan = BatchPlan(jobs: jobs, format: format,
-                             targets: Dictionary(uniqueKeysWithValues: jobs.map { ($0.id, targetDirectory(for: $0)) }),
+        let plan = BatchPlan(format: format, directory: useSourceFolder ? nil : outputDirectory,
                              stripMetadata: stripMetadata, options: options)
         lastPlan = plan
-        results.removeAll()
-        jobStates.removeAll()
-        start(plan: plan, jobs: plan.jobs)
+        jobs.removeAll()
+        start(plan, urls: inputs.map(\.url))
     }
 
-    /// 取消仅影响当前批次，已经发布的输出保留；系统同步图片处理会在当前步骤结束后停止。
     func cancelConversion() {
-        guard isConverting, !cancelRequested else { return }
-        cancelRequested = true
+        guard let activeCancellation, !activeCancellation.isCancelled else { return }
+        activeCancellation.cancel()
         statusText = "正在取消…当前处理步骤结束后停止，已完成文件保留"
-        activeCancellation?.cancel()
     }
 
-    /// 失败重试固定原批参数，不重复处理已经成功的文件。
     func retryFailed() { retry(includeCancelled: false) }
-
-    /// 取消后可继续所有未完成项，不重复生成已经成功的输出。
     func resumeUnfinished() { retry(includeCancelled: true) }
 
-    func retry(includeCancelled: Bool) {
-        guard !isConverting, let plan = lastPlan else { return }
-        let pending = Set(results.filter { !$0.ok && (includeCancelled || !$0.cancelled) }.map(\.source))
-        let jobs = plan.jobs.filter { pending.contains($0.url) }
-        guard !jobs.isEmpty else { return }
-        results.removeAll { pending.contains($0.source) }
-        start(plan: plan, jobs: jobs)
+    private func retry(includeCancelled: Bool) {
+        guard !isConverting, let lastPlan else { return }
+        let pending = files.compactMap { file -> URL? in
+            guard let item = jobs[file.url]?.result, !item.ok,
+                  includeCancelled || !item.cancelled else { return nil }
+            return file.url
+        }
+        if !pending.isEmpty { start(lastPlan, urls: pending) }
     }
 
-    func start(plan: BatchPlan, jobs: [InputFile]) {
-        let runID = UUID()
+    private func start(_ plan: BatchPlan, urls: [URL]) {
         let cancellation = ConversionCancellation()
-        activeRun = runID
+        let count = Double(urls.count)
+        for url in urls { jobs[url] = .queued }
         activeCancellation = cancellation
-        cancelRequested = false
-        isConverting = true
         progress = 0
-        metadataRevision += 1
         statusText = "准备转换 → \(plan.format.name)"
-        fileProgress.removeAll()
-        for file in jobs { jobStates[file.url] = .queued }
 
+        // 取消令牌同时标记本次执行，旧任务迟到的回调不能覆盖新批次。
+        @Sendable func update(_ apply: @escaping @MainActor (AppModel) -> Void) {
+            DispatchQueue.main.async {
+                guard self.activeCancellation === cancellation else { return }
+                apply(self)
+            }
+        }
         DispatchQueue.global(qos: .userInitiated).async {
-            let urls = jobs.map(\.url)
-            ConversionService.batch(urls, format: plan.format, options: plan.options, cancellation: cancellation,
-                                    strip: plan.stripMetadata, directory: { plan.targets[jobs[$0].id] },
-                                    start: { range in
-                DispatchQueue.main.async {
-                    guard self.activeRun == runID else { return }
-                    for i in range { self.jobStates[urls[i]] = .running }
-                    if !self.cancelRequested {
-                        self.statusText = "正在转换 \(jobs[range.lowerBound].name)（\(range.lowerBound + 1)/\(jobs.count)）"
-                    }
+            let executed = ConversionService.batch(urls, format: plan.format, options: plan.options,
+                cancellation: cancellation, strip: plan.stripMetadata, directory: { _ in plan.directory },
+                start: { range in
+                update { model in
+                    guard !model.cancelRequested else { return }
+                    model.activeGroup = range
+                    for index in range { model.jobs[urls[index]] = .running(nil) }
+                    let first = range.lowerBound
+                    model.statusText = "正在转换 \(urls[first].lastPathComponent)（\(first + 1)/\(urls.count)）"
                 }
-            }, progress: { index, value, _ in
-                DispatchQueue.main.async {
+            }, progress: { index, value, average in
+                update { model in
                     let url = urls[index]
-                    guard self.activeRun == runID, self.jobStates[url] == .running, !self.cancelRequested else { return }
-                    self.fileProgress[url] = min(1, max(self.fileProgress[url] ?? 0, value))
-                    let done = self.results.count - (plan.jobs.count - jobs.count)
-                    self.progress = max(self.progress, (Double(done) + self.fileProgress.values.reduce(0,+)) / Double(jobs.count))
+                    guard !model.cancelRequested, case .running = model.jobs[url] else { return }
+                    model.jobs[url] = .running(value)
+                    // 只看这次执行的分组，移除旧成功项不会改变进度的分子或分母。
+                    let range = model.activeGroup
+                    model.progress = (Double(range.lowerBound) + average * Double(range.count)) / count
                 }
             }, finish: { end, items in
-                DispatchQueue.main.async {
-                    guard self.activeRun == runID else { return }
-                    self.results.append(contentsOf: items)
-                    for item in items {
-                        self.fileProgress.removeValue(forKey: item.source)
-                        self.jobStates[item.source] = item.ok ? .succeeded : (item.cancelled ? .cancelled : .failed)
-                    }
-                    if !self.cancelRequested { self.progress = Double(end) / Double(jobs.count) }
+                update { model in
+                    for item in items { model.jobs[item.source] = .finished(item) }
+                    if !model.cancelRequested { model.progress = Double(end) / count }
                 }
             })
-            DispatchQueue.main.async {
-                guard self.activeRun == runID else { return }
-                let order = Dictionary(uniqueKeysWithValues: plan.jobs.enumerated().map { ($0.element.url, $0.offset) })
-                self.results.sort { order[$0.source, default: 0] < order[$1.source, default: 0] }
-                self.isConverting = false
-                self.fileProgress.removeAll()
-                self.activeCancellation = nil
-                self.activeRun = nil
-                self.metadataRevision += 1
-                let successful = self.results.filter(\.ok).count
+            update { model in
+                model.activeCancellation = nil
+                let success = model.succeededCount
                 if cancellation.isCancelled {
-                    self.statusText = "已取消：完成 \(successful) 个，失败 \(self.failedCount) 个，未完成 \(self.cancelledCount) 个"
+                    model.statusText = "已取消：完成 \(success) 个，失败 \(model.failedCount) 个，未完成 \(model.cancelledCount) 个"
                 } else {
-                    self.progress = 1
-                    self.statusText = self.failedCount == 0
-                        ? "完成：\(successful) 个文件转换成功"
-                        : "完成：成功 \(successful) 个，失败 \(self.failedCount) 个"
+                    model.statusText = model.failedCount == 0
+                        ? "完成：\(success) 个文件转换成功"
+                        : "完成：成功 \(success) 个，失败 \(model.failedCount) 个"
                 }
-                self.cancelRequested = false
-                // 重试只记录这次实际执行的项；上一批的成功输出仍留在之前的记录里。
-                let executed = Set(jobs.map(\.url))
                 RecentTasksStore.shared.record(RecentTaskRecord(
-                    title: "转换为 \(plan.format.name)", origin: .mainWindow,
-                    items: self.results.filter { executed.contains($0.source) }))
+                    title: "转换为 \(plan.format.name)", origin: .mainWindow, items: executed))
             }
         }
     }
@@ -320,4 +276,3 @@ final class AppModel: ObservableObject {
         NSWorkspace.shared.activateFileViewerSelecting(urls)
     }
 }
-

@@ -6,7 +6,7 @@ func benchmarkAvailableFormats() {
     let files = (0..<1000).map { i in
         let ext = ["jpg", "PNG", "heic"][i % 3]
         let url = URL(fileURLWithPath: "/tmp/file-\(i).\(ext)", isDirectory: false)
-        return InputFile(url: url, kind: .image, size: 0)
+        return InputFile.make(url)
     }
     model.files = files
     let expected = model.availableFormats

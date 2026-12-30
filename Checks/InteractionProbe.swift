@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import CryptoKit
 
 /// 第二批交互回归：使用合成副本和暂存偏好，退出前还原全部涉及的设置。
@@ -124,13 +125,20 @@ enum InteractionProbe {
             let removed = model.files[1]
             let output = folder.appendingPathComponent("保留的转换结果.jpg")
             try Data("synthetic completed output".utf8).write(to: output)
-            model.results = [ConversionResult(source: removed.url, output: output, error: nil)]
-            model.isConverting = true
+            model.jobs[removed.url] = .finished(ConversionResult(source: removed.url, output: output))
+            model.activeCancellation = ConversionCancellation()
             model.remove(removed)
             expect(model.files.count == 3, "处理中不能通过移除操作改输入列表")
-            model.isConverting = false
+            model.activeCancellation = nil
             model.remove(removed)
             expect(model.files.count == 2 && model.results.isEmpty, "移除成功项同时清理其界面结果引用")
+            model.add(urls: Array(urls.dropFirst(3)))
+            var changes = 0
+            let subscription = model.$files.dropFirst().sink { _ in changes += 1 }
+            let ids = Set(model.files.dropFirst().map(\.id) + [removed.id])
+            model.remove(ids: ids)
+            subscription.cancel()
+            expect(changes == 1 && model.files.map(\.url) == [urls[0]], "批量移除忽略过期 ID 并只发布一次列表更新")
             expect(FileManager.default.fileExists(atPath: output.path) &&
                    urls.allSatisfy { FileManager.default.fileExists(atPath: $0.path) }, "列表与浮窗移除不删除原件或输出")
             expect(try hash(original) == originalHash, "选择预览和移除回归不修改原图")

@@ -462,13 +462,12 @@ enum MainWindowRender {
             model.add(urls: urls)
             // 摆出三种典型状态：已完成（带体积对比）、转换中（带进度）、排队，用来核对行内布局。
             if urls.count >= 3 {
-                model.results = [ConversionResult(
+                let result = ConversionResult(
                     source: urls[0], output: urls[0].deletingPathExtension().appendingPathExtension("png"),
                     error: nil,
                     outputSummary: ConversionOutputSummary(sourceExtension: "heic", outputExtension: "png",
-                                                           sourceBytes: 2_400_000, outputBytes: 5_100_000))]
-                model.jobStates = [urls[0]: .succeeded, urls[1]: .running, urls[2]: .queued]
-                model.fileProgress = [urls[1]: 0.45]
+                                                           sourceBytes: 2_400_000, outputBytes: 5_100_000))
+                model.jobs = [urls[0]: .finished(result), urls[1]: .running(0.45), urls[2]: .queued]
             }
             model.statusText = "已完成 3 个文件 · 原文件已保留"
 

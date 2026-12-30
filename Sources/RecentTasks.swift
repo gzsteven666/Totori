@@ -17,17 +17,16 @@ struct RecentTaskRecord: Identifiable, Sendable {
     var detail: String? = nil
 
     var outputs: [URL] { items.compactMap(\.output) }
-    var comparisons: [OutputComparison] {
-        items.compactMap { item in item.output.map { OutputComparison(source: item.source, output: $0) } }
-    }
-    var failedCount: Int { items.filter { $0.error != nil && !$0.cancelled && $0.output == nil }.count }
-    var cancelledCount: Int { items.filter(\.cancelled).count }
+    var comparisons: [OutputComparison] { items.compactMap(\.comparison) }
+    var failedCount: Int { items.lazy.filter { $0.error != nil && !$0.cancelled && $0.output == nil }.count }
+    var cancelledCount: Int { items.lazy.filter(\.cancelled).count }
 
     /// 无收益压缩与失败分开说明，避免把保留原件显示为失败或生成了新文件。
     var summary: String {
         var parts: [String] = []
-        if !outputs.isEmpty { parts.append("成功 \(outputs.count) 个") }
-        let retained = items.filter(\.keptOriginal).count
+        let successful = items.lazy.filter(\.ok).count
+        if successful > 0 { parts.append("成功 \(successful) 个") }
+        let retained = items.lazy.filter(\.keptOriginal).count
         if retained > 0 { parts.append("保留原文件 \(retained) 个") }
         if failedCount > 0 { parts.append("失败 \(failedCount) 个") }
         if cancelledCount > 0 { parts.append("已取消 \(cancelledCount) 个") }
@@ -45,8 +44,6 @@ final class RecentTasksStore: ObservableObject {
     /// 新结果排在最前；重复提交同一快照替换原条目，不占用两次名额。
     func record(_ record: RecentTaskRecord) {
         guard !record.items.isEmpty else { return }
-        records.removeAll { $0.id == record.id }
-        records.insert(record, at: 0)
-        records = Array(records.prefix(Self.capacity))
+        records = [record] + records.filter { $0.id != record.id }.prefix(Self.capacity - 1)
     }
 }
