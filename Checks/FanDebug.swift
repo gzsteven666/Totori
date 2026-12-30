@@ -673,8 +673,7 @@ enum FanDebug {
         model.bloom = 1          // 离屏渲染没有 runloop 跑定时器，直接给终态
         model.highlighted = 0
         model.updatePointer(CGPoint(x: model.center.x, y: model.center.y - model.radius + 60))
-        model.fileIcon = NSWorkspace.shared.icon(forFile: NSTemporaryDirectory())
-        model.fileLabel = "HEIC"
+        model.fileLabel = "MOV"
         model.pawPhase = .grasp  // 静态展示"抓住"这一帧
         model.debugPrintsElapsed = 2.6   // 冥滩：展示手印已经逼近了一段时间的样子
         // 冥滩：选中花瓣的涟漪/气泡时刻，可用 `--stir-time 秒` 指定
