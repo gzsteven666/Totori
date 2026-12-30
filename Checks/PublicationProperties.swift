@@ -79,6 +79,27 @@ enum PublicationProperties {
             let remaining = try fm.contentsOfDirectory(atPath: dir.path).sorted()
             precondition(remaining == initial)
         }
+        // 连续同名时旧编号可复用。外部预占、删除和恢复目录修改时间都不能跳过最早空位。
+        let workspace = try Engine.Workspace(dir)
+        let same = "同名.png"
+        func add(_ number: UInt8) throws -> String {
+            let pending = workspace.root.appendingPathComponent(UUID().uuidString)
+            try Data([number]).write(to: pending)
+            return try workspace.finish(pending, named: same).lastPathComponent
+        }
+        let existing = dir.appendingPathComponent("同名 3.png")
+        try sentinel.write(to: existing)
+        for number: UInt8 in [1, 2, 4, 5, 6] {
+            let name = try add(number)
+            precondition(name == (number == 1 ? same : "同名 \(number).png"))
+        }
+        let modified = try fm.attributesOfItem(atPath: dir.path)[.modificationDate] as! Date
+        try fm.removeItem(at: dir.appendingPathComponent("同名 2.png"))
+        try fm.setAttributes([.modificationDate: modified], ofItemAtPath: dir.path)
+        let chosen = try add(7)
+        guard chosen == "同名 2.png", try Data(contentsOf: existing) == sentinel else {
+            throw ConversionError.failed("批内有空号时发布了错误文件名 \(chosen)")
+        }
         print("PASS 32 concurrent publications, file identity, links, failed writes and cancellation")
     }
 }

@@ -1,6 +1,7 @@
 import Foundation
 import ImageIO
 import Darwin
+import os
 
 // MARK: - 转换引擎
 
@@ -10,6 +11,8 @@ enum Engine {
     final class Workspace {
         let directory: URL
         let root: URL
+        /// 同一批连续同名输出复用编号。目录变化或不可读时从头找，最终由独占移动裁决。
+        fileprivate let hint = OSAllocatedUnfairLock(initialState: (name: String, next: Int, stamp: FileMetadataKey)?.none)
         init(_ directory: URL) throws {
             self.directory = directory
             root = directory.appendingPathComponent(".totori-output-\(UUID())", isDirectory: true)
@@ -21,7 +24,7 @@ enum Engine {
             try ConversionCancellation.current?.check()
             let preferred = directory.appendingPathComponent(name ?? result.lastPathComponent,
                                                              isDirectory: result.hasDirectoryPath)
-            return try Engine.publish(result, as: preferred)
+            return try Engine.publish(result, as: preferred, workspace: self)
         }
     }
 
@@ -137,20 +140,29 @@ enum Engine {
         occupied(preferred) ? numbered(preferred, folder: false) { !occupied($0) } : preferred
     }
 
-    private static func numbered(_ preferred: URL, folder: Bool, accept: (URL) throws -> Bool) rethrows -> URL {
+    private static func numbered(_ preferred: URL, folder: Bool, workspace: Workspace? = nil,
+                                 accept: (URL) throws -> Bool) rethrows -> URL {
         let base = (folder ? preferred : preferred.deletingPathExtension()).lastPathComponent
         let ext = folder || preferred.pathExtension.isEmpty ? "" : "." + preferred.pathExtension
         let directory = preferred.deletingLastPathComponent()
+        let name = preferred.lastPathComponent
         var index = 2
+        if let hint = workspace?.hint.withLock({ $0 }), hint.name == name,
+           hint.stamp.modified != nil, hint.stamp == FileMetadataKey(directory) {
+            index = hint.next
+        }
         while true {
             let child = directory.appendingPathComponent("\(base) \(index)\(ext)", isDirectory: folder)
-            if try accept(child) { return child }
+            if try accept(child) {
+                workspace?.hint.withLock { $0 = (name, index + 1, FileMetadataKey(directory)) }
+                return child
+            }
             index += 1
         }
     }
 
     /// 暂存目录在目标卷上。先原子移入，只有重名时才查询文件类型并计算编号。
-    static func publish(_ pending: URL, as preferred: URL) throws -> URL {
+    static func publish(_ pending: URL, as preferred: URL, workspace: Workspace? = nil) throws -> URL {
         let source = pending.path
         func move(to target: URL) throws -> Bool {
             if Darwin.renamex_np(source, target.path, UInt32(RENAME_EXCL)) == 0 { return true }
@@ -170,7 +182,7 @@ enum Engine {
         }
         if try move(to: preferred) { return preferred }
         let folder = try pending.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
-        return try numbered(preferred, folder: folder, accept: move)
+        return try numbered(preferred, folder: folder, workspace: workspace, accept: move)
     }
 
     // MARK: 压缩包
