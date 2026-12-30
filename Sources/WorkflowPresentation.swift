@@ -10,43 +10,19 @@ extension AppModel {
     var pendingInputCount: Int { files.count - succeededCount - unfinishedCount }
     var unfinishedCount: Int { failedCount + cancelledCount }
 
-    var primaryAction: MainTaskAction {
-        if isConverting { return .working }
-        if files.isEmpty || jobs.isEmpty { return .start }
-        if cancelledCount > 0 { return .resume }
-        if failedCount > 0 { return .retry }
-        if pendingInputCount > 0 { return .newBatch }
-        return .reveal
-    }
-
-    var primaryActionTitle: String {
-        switch primaryAction {
-        case .start: return files.count == 1 ? "转换 1 个" : "转换全部 \(files.count) 个"
-        case .newBatch: return "转换全部 \(files.count) 个"
-        case .working: return cancelRequested ? "正在取消…" : "转换中…"
-        case .retry: return "重试失败项（\(failedCount)）"
-        case .resume: return "继续未完成（\(unfinishedCount)）"
-        case .reveal: return "查看结果"
+    /// 标题、说明和启用条件随同一个状态决定。恢复和查看沿用上次参数。
+    var primary: (action: MainTaskAction, title: String, enabled: Bool, note: String?) {
+        if isConverting { return (.working, cancelRequested ? "正在取消…" : "转换中…", false, nil) }
+        let start = files.isEmpty || jobs.isEmpty
+        if !start {
+            let retry = "沿用上次的格式、质量和保存位置，保留已完成文件"
+            if cancelledCount > 0 { return (.resume, "继续未完成（\(unfinishedCount)）", true, retry) }
+            if failedCount > 0 { return (.retry, "重试失败项（\(failedCount)）", true, retry) }
+            if pendingInputCount <= 0 { return (.reveal, "查看结果", true, nil) }
         }
-    }
-
-    /// 恢复和查看使用已有批次数据，不应被面向下一批的格式选择禁用。
-    var primaryActionEnabled: Bool {
-        switch primaryAction {
-        case .working: return false
-        case .start, .newBatch: return !files.isEmpty && selectedFormat != nil
-        case .retry, .resume, .reveal: return true
-        }
-    }
-
-    var primaryActionNote: String? {
-        switch primaryAction {
-        case .newBatch:
-            return "将转换列表中全部 \(files.count) 个文件，已完成项也会重新生成"
-        case .retry, .resume:
-            return "沿用上次的格式、质量和保存位置，保留已完成文件"
-        default: return nil
-        }
+        let title = start && files.count == 1 ? "转换 1 个" : "转换全部 \(files.count) 个"
+        let note = start ? nil : "将转换列表中全部 \(files.count) 个文件，已完成项也会重新生成"
+        return (start ? .start : .newBatch, title, !files.isEmpty && selectedFormat != nil, note)
     }
 
     /// 摘要从当前列表与结果推导，增删文件不会留下旧批次的成功/失败计数。
@@ -62,8 +38,9 @@ extension AppModel {
 
     /// 工作中的重复按键没有副作用；完成态默认查看，重新转换需显式选择。
     func performPrimaryAction() {
-        guard primaryActionEnabled else { return }
-        switch primaryAction {
+        let control = primary
+        guard control.enabled else { return }
+        switch control.action {
         case .start, .newBatch: convertAll()
         case .retry: retryFailed()
         case .resume: resumeUnfinished()

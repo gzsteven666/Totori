@@ -143,10 +143,10 @@ enum ConversionImpactProbe {
             expect(fresh?.image != nil, "取消后清理占位和生成名额，新封面仍可加载")
 
             let single = AppModel(); single.add(urls: [alpha])
-            expect(single.primaryActionTitle == "转换 1 个" && single.primaryActionNote == nil,
+            expect(single.primary.title == "转换 1 个" && single.primary.note == nil,
                    "单文件按钮精简且无范围长说明")
             single.add(urls: [opaque])
-            expect(single.primaryActionTitle == "转换全部 2 个", "多文件主按钮继续明确全部范围")
+            expect(single.primary.title == "转换全部 2 个", "多文件主按钮继续明确全部范围")
         } catch { expect(false, "\(error)") }
         return expect.finish()
     }

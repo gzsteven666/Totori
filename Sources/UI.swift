@@ -25,12 +25,6 @@ struct ContentView: View {
     private var saveLocation: String {
         model.useSourceFolder ? "原文件所在文件夹" : model.outputDirectory.path
     }
-    private var actionNote: String? {
-        if model.primaryAction == .start && hasPartialSelection {
-            return "主按钮转换全部 \(model.files.count) 个；仅处理所选请点“转换所选 \(selection.ids.count) 个”"
-        }
-        return model.primaryActionNote
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -407,12 +401,16 @@ struct ContentView: View {
 
     /// 每个阶段只强调一个动作，取消与重新转换不会冒充默认的下一步。
     private var footer: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let primary = model.primary
+        let actionNote = primary.action == .start && hasPartialSelection
+            ? "主按钮转换全部 \(model.files.count) 个；仅处理所选请点“转换所选 \(selection.ids.count) 个”"
+            : primary.note
+        return VStack(alignment: .leading, spacing: 10) {
             if model.isConverting {
                 ProgressView(value: model.progress).progressViewStyle(BrandProgressStyle())
             }
             if let note = actionNote {
-                Label(note, systemImage: model.primaryAction == .newBatch ? "info.circle" : "arrow.clockwise")
+                Label(note, systemImage: primary.action == .newBatch ? "info.circle" : "arrow.clockwise")
                     .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -426,17 +424,14 @@ struct ContentView: View {
                             .disabled(model.cancelRequested).accessibilityIdentifier("task.cancel")
                             .focusable().focused($focusedControl, equals: .cancel)
                     } else if !model.jobs.isEmpty {
-                        if model.primaryAction == .reveal {
+                        if primary.action == .reveal {
                             Button("新建一批") { model.clear() }.accessibilityIdentifier("task.newBatch")
                         } else if model.succeededCount > 0 {
                             Button("查看已完成") { model.revealLastOutput() }
                         }
                         Menu {
-                            if model.failedCount > 0 && model.primaryAction != .retry {
+                            if model.failedCount > 0 && primary.action != .retry {
                                 Button("重试失败项（\(model.failedCount)）") { model.retryFailed() }
-                            }
-                            if model.cancelledCount > 0 && model.primaryAction != .resume {
-                                Button("继续未完成（\(model.unfinishedCount)）") { model.resumeUnfinished() }
                             }
                             Button("用当前设置重新转换全部（\(model.files.count)）") { model.convertAll() }
                                 .disabled(model.selectedFormat == nil)
@@ -450,10 +445,10 @@ struct ContentView: View {
                             .help("按当前设置开始新批次，仅处理所选文件；替换上次批次状态，磁盘文件保留")
                             .accessibilityIdentifier("task.selected")
                     }
-                    Button(model.primaryActionTitle) { model.performPrimaryAction() }
+                    Button(primary.title) { model.performPrimaryAction() }
                         .keyboardShortcut(.return, modifiers: .command)
-                        .buttonStyle(BrandPrimaryButtonStyle()).disabled(!model.primaryActionEnabled)
-                        .help(model.primaryActionNote ?? "⌘ Return 执行")
+                        .buttonStyle(BrandPrimaryButtonStyle()).disabled(!primary.enabled)
+                        .help(primary.note ?? "⌘ Return 执行")
                         .accessibilityIdentifier("task.primary")
                 } else {
                     Label("文件在本机处理", systemImage: "lock.shield")

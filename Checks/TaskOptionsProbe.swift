@@ -40,7 +40,7 @@ enum TaskOptionsProbe {
             try await wait(selected)
             expect(selected.results.count == 1 && selected.results.first?.source == chosen.url && selected.results.first?.ok == true,
                    "选择四个中的一个时只处理这个文件")
-            expect(selected.pendingInputCount == 3 && selected.primaryAction == .newBatch,
+            expect(selected.pendingInputCount == 3 && selected.primary.action == .newBatch,
                    "所选转换后其他文件保留待转换状态")
             let actual = selected.results[0].output!
             expect((try fm.contentsOfDirectory(atPath: selected.outputDirectory.path)).count == 1,
@@ -69,7 +69,7 @@ enum TaskOptionsProbe {
             retry.taskQuality = .smaller
             retry.convertSelected(ids: [retry.files[0].id, retry.files[1].id])
             try await wait(retry)
-            expect(retry.failedCount == 1 && retry.primaryAction == .retry && retry.pendingInputCount == 2,
+            expect(retry.failedCount == 1 && retry.primary.action == .retry && retry.pendingInputCount == 2,
                    "部分选择有失败时优先重试，不被未选文件抢占主操作")
             let goodOutput = retry.results.first(where: \.ok)!.output!
             let goodBytes = try Data(contentsOf: goodOutput)
@@ -95,7 +95,7 @@ enum TaskOptionsProbe {
             cancelled.convertSelected(ids: ids)
             cancelled.cancelConversion()
             try await wait(cancelled)
-            expect(cancelled.cancelledCount > 0 && cancelled.failedCount == 0 && cancelled.primaryAction == .resume,
+            expect(cancelled.cancelledCount > 0 && cancelled.failedCount == 0 && cancelled.primary.action == .resume,
                    "所选转换取消后优先继续未完成")
             cancelled.resumeUnfinished()
             try await wait(cancelled)
