@@ -1,28 +1,13 @@
 import AppKit
 import SwiftUI
 import AVFoundation
-
-/// 音视频修剪：拖两端选区间，导出一段。
-/// 对应原版 AudioTrimEditor / "Drag the ends to trim"。
-@MainActor
-enum TrimEditor {
-    private static let panel = PanelKit()
-
-    static func present(url: URL) {
-        let model = TrimModel(url: url)
-        model.load()
-        let content = TrimEditorView(model: model, onExport: {
-            Feedback.save(url, dismiss: panel.hide, write: model.export)
-        }, onCancel: panel.hide)
-        panel.show("修剪 \(url.lastPathComponent)", width: 640, height: 460, content: content)
-    }
-}
+import os
 
 /// 与界面解耦的导出实现，方便自检直接调用
 enum TrimExport {
     /// 按输出容器挑编码器：以前一律 H264/AAC 再套 .mp3/.wav/.webm，产物是空文件
     private static func codecArgs(for ext: String, isAudioOnly: Bool) -> [String] {
-        if isAudioOnly { return Engine.audioArguments(for: ext, trimming: true) }
+        if isAudioOnly { return ["-vn"] + Engine.audioArguments(for: ext, trimming: true) }
         switch ext {
         case "webm":
             return ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-row-mt", "1",
@@ -46,49 +31,40 @@ enum TrimExport {
         let ext = url.pathExtension.lowercased()
         let destination = OutputNaming.path(for: url, suffix: "-截取")
 
-        func encode(inputSeek: Bool) throws -> String? {
-            var args = ["-y"]
-            if inputSeek {
-                args += ["-ss", String(format: "%.3f", start), "-i", url.path,
-                         "-t", String(format: "%.3f", wanted)]
-            } else {
-                args += ["-i", url.path, "-ss", String(format: "%.3f", start),
-                         "-t", String(format: "%.3f", wanted)]
-            }
-            if isAudioOnly { args += ["-vn"] }
-            args += codecArgs(for: ext, isAudioOnly: isAudioOnly)
-            args.append(destination.path)
+        let input = ["-i", url.path]
+        let seek = ["-ss", String(format: "%.3f", start)]
+        let output = ["-t", String(format: "%.3f", wanted)] + codecArgs(for: ext, isAudioOnly: isAudioOnly)
+        let failure = "导出失败：\(ext.uppercased()) 容器无法用当前编码器写出"
+
+        func encode(_ source: [String]) throws -> Double {
+            let args = ["-y"] + source + output + [destination.path]
             let result = try Shell.run(ffmpeg, args, timeout: 300)
             guard result.status == 0 else {
-                return result.stderr.isEmpty ? "ffmpeg 退出码 \(result.status)" : String(result.stderr.suffix(240))
+                let reason = result.stderr.isEmpty ? "ffmpeg 退出码 \(result.status)" : String(result.stderr.suffix(240))
+                throw ConversionError.failed("\(failure)（\(reason)）")
             }
-            return nil
+            return duration(destination)
         }
 
-        var error = try encode(inputSeek: true)
-        var actual = duration(destination)
-
-        // 输入定位对长 GOP 仍可能偏；回退到输出定位重来一次
-        if error == nil, abs(actual - wanted) > 0.12 {
+        do {
+            var actual = try encode(seek + input)
+            // 长 GOP 的输入定位有偏差时，用输出定位重试一次。
+            if abs(actual - wanted) > 0.12 {
+                try? FileManager.default.removeItem(at: destination)
+                actual = try encode(input + seek)
+            }
+            guard Engine.fileSize(destination) > 1024 else { throw ConversionError.failed(failure) }
+            guard actual > 0.05 else {
+                throw ConversionError.failed("导出结果无法读取时长（\(ext.uppercased())）")
+            }
+            guard abs(actual - wanted) <= 0.25 else {
+                throw ConversionError.failed(String(format: "修剪精度不足：请求 %.2fs，实际 %.2fs", wanted, actual))
+            }
+            return destination
+        } catch let error as ConversionError {
             try? FileManager.default.removeItem(at: destination)
-            error = try encode(inputSeek: false)
-            actual = duration(destination)
+            throw error
         }
-
-        // 先确认产出是可读媒体，再谈精度；空文件不能报「精度不足」
-        guard error == nil, FileManager.default.fileExists(atPath: destination.path), size(destination) > 1024 else {
-            try? FileManager.default.removeItem(at: destination)
-            throw ConversionError.failed("导出失败：\(ext.uppercased()) 容器无法用当前编码器写出\(error.map { "（\($0)）" } ?? "")")
-        }
-        guard actual > 0.05 else {
-            try? FileManager.default.removeItem(at: destination)
-            throw ConversionError.failed("导出结果无法读取时长（\(ext.uppercased())）")
-        }
-        guard abs(actual - wanted) <= 0.25 else {
-            try? FileManager.default.removeItem(at: destination)
-            throw ConversionError.failed(String(format: "修剪精度不足：请求 %.2fs，实际 %.2fs", wanted, actual))
-        }
-        return destination
     }
 
     /// WebM/MKV/AVI 这类容器 AVFoundation 读不出时长，优先用 ffprobe
@@ -96,26 +72,15 @@ enum TrimExport {
         if let seconds = try? Engine.probeMedia(url, timeout: 30).duration, seconds.isFinite, seconds > 0 {
             return seconds
         }
-        let value = DurationValue()
+        let value = OSAllocatedUnfairLock(initialState: 0.0)
         let done = DispatchSemaphore(value: 0)
         Task.detached {
             let seconds = (try? await AVURLAsset(url: url).load(.duration).seconds) ?? 0
-            value.set(seconds.isFinite ? seconds : 0)
+            value.withLock { $0 = seconds.isFinite ? seconds : 0 }
             done.signal()
         }
         guard done.wait(timeout: .now() + 30) == .success else { return 0 }
-        return value.get()
-    }
-
-    private final class DurationValue: @unchecked Sendable {
-        private let lock = NSLock()
-        private var seconds: Double = 0
-        func set(_ value: Double) { lock.lock(); seconds = value; lock.unlock() }
-        func get() -> Double { lock.lock(); defer { lock.unlock() }; return seconds }
-    }
-
-    static func size(_ url: URL) -> Int64 {
-        (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
+        return value.withLock { $0 }
     }
 }
 
@@ -126,7 +91,6 @@ final class TrimModel: ObservableObject {
     @Published var start: Double = 0
     @Published var end: Double = 0
     @Published var thumbnails: [NSImage] = []
-    @Published var loading = true
     @Published var loadError: String?
 
     init(url: URL) { self.url = url }
@@ -147,13 +111,11 @@ final class TrimModel: ObservableObject {
                 ? nativeDuration : await Task.detached { TrimExport.duration(source) }.value
             guard seconds.isFinite, seconds > 0.1 else {
                 loadError = "无法读取媒体时长，文件可能损坏或格式不受支持。"
-                loading = false
                 return
             }
             duration = seconds
             start = 0
             end = seconds
-            loading = false
             if !isAudioOnly, nativeDuration > 0 { await loadThumbnails(asset) }
         }
     }
@@ -171,28 +133,32 @@ final class TrimModel: ObservableObject {
                 images.append(NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height)))
             }
         }
-        let result = images
-        await MainActor.run { self.thumbnails = result }
+        thumbnails = images
     }
 
     func export() throws -> URL {
         try TrimExport.run(url: url, start: start, end: end, isAudioOnly: isAudioOnly)
     }
-
 }
 
-struct TrimEditorView: View {
+@MainActor
+struct TrimEditor: View {
+    private static let panel = PanelKit()
     @ObservedObject var model: TrimModel
-    var onExport: () -> Void
-    var onCancel: () -> Void
+
+    static func present(url: URL) {
+        let model = TrimModel(url: url)
+        model.load()
+        panel.show("修剪 \(url.lastPathComponent)", width: 640, height: 460, content: Self(model: model))
+    }
 
     var body: some View {
         VStack(spacing: 14) {
-            if model.loading {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let error = model.loadError {
+            if let error = model.loadError {
                 Text(error).foregroundStyle(Palette.textPrimary)
-                Button("关闭", action: onCancel)
+                Button("关闭", action: Self.panel.hide)
+            } else if model.duration == 0 {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 filmstrip
 
@@ -214,12 +180,7 @@ struct TrimEditorView: View {
                 Spacer()
 
                 HStack {
-                    Button("取消") { onCancel() }
-                        .keyboardShortcut(.escape, modifiers: [])
-                    Spacer()
-                    Button("截取这一段") { onExport() }
-                        .keyboardShortcut(.return, modifiers: [])
-                        .buttonStyle(.borderedProminent)
+                    Self.panel.editorButtons("截取这一段", source: model.url, separated: true, write: model.export)
                 }
             }
         }

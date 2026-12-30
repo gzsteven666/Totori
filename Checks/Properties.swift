@@ -124,6 +124,7 @@ enum Properties {
             try Engine.writeBitmap(ctx.makeImage()!, to: url)
             let original = try Data(contentsOf: url)
             let image = NSImage(contentsOf: url)!
+            editorGestures(url, image: image)
             let crop = CropModel(url: url, image: image)
             crop.selection = CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
             let redaction = RedactModel(url: url, image: image)

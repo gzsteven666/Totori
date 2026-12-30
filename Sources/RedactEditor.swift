@@ -1,28 +1,10 @@
 import AppKit
 import SwiftUI
 
-/// 涂黑 / 打码：拖出方框，覆盖成纯色。对应原版 Annotate Photo 的涂黑部分：
-///  "Draw a rectangle over the area to hide."
 @MainActor
-enum RedactEditor {
-    private static let panel = PanelKit()
-
-    static func present(url: URL) {
-        guard let image = NSImage(contentsOf: url) else { return Feedback.alert("读不到这张图片") }
-        let model = RedactModel(url: url, image: image)
-        let content = RedactEditorView(model: model, onSave: {
-            Feedback.save(url, dismiss: panel.hide, write: model.render)
-        }, onCancel: panel.hide)
-        panel.show("涂黑", width: 780, height: 600, content: content)
-    }
-}
-
-@MainActor
-final class RedactModel: ObservableObject {
+final class RedactModel: ImageEdit, ObservableObject {
     enum AnnotateMode { case redact, brush }
 
-    let url: URL
-    let image: NSImage
     /// 归一化矩形（0-1，原点左上）
     @Published var rects: [CGRect] = []
     @Published var draft: CGRect?
@@ -30,152 +12,108 @@ final class RedactModel: ObservableObject {
     @Published var strokes: [[CGPoint]] = []
     @Published var currentStroke: [CGPoint] = []
 
-    init(url: URL, image: NSImage) {
-        self.url = url
-        self.image = image
-    }
-
     var canUndo: Bool { mode == .brush ? !strokes.isEmpty : !rects.isEmpty }
 
     func undo() {
-        if mode == .brush {
-            if !strokes.isEmpty { strokes.removeLast() }
-        } else if !rects.isEmpty {
-            rects.removeLast()
+        guard canUndo else { return }
+        if mode == .brush { strokes.removeLast() }
+        else { rects.removeLast() }
+    }
+
+    func drag(from start: CGPoint, to end: CGPoint, in fitted: CGRect, ended: Bool) {
+        switch mode {
+        case .redact:
+            let rect = EditorGeometry.normalized(from: start, to: end, in: fitted)
+            draft = ended ? nil : rect
+            if ended, rect.width > 0.01, rect.height > 0.01 { rects.append(rect) }
+        case .brush:
+            if currentStroke.isEmpty {
+                currentStroke.append(EditorGeometry.normalizePoint(start, in: fitted))
+            }
+            let point = EditorGeometry.normalizePoint(end, in: fitted)
+            if currentStroke.last != point { currentStroke.append(point) }
+            if ended {
+                if currentStroke.count > 1 { strokes.append(currentStroke) }
+                currentStroke = []
+            }
         }
     }
 
     func render() throws -> URL {
-        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-            throw ConversionError.failed("无法解码图片")
-        }
-        let width = cgImage.width, height = cgImage.height
-        guard let context = CGContext(data: nil, width: width, height: height,
-                                      bitsPerComponent: 8, bytesPerRow: 0,
-                                      space: CGColorSpaceCreateDeviceRGB(),
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
-            throw ConversionError.failed("无法创建画布")
-        }
-        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        try save("-涂黑") { cgImage in
+            let width = cgImage.width, height = cgImage.height
+            guard let context = CGContext(data: nil, width: width, height: height,
+                                          bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+                throw ConversionError.failed("无法创建画布")
+            }
+            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
 
-        context.setFillColor(NSColor.black.cgColor)
-        for rect in rects {
-            // 归一化坐标（左上原点）→ 位图坐标（左下原点）
-            let x = rect.minX * CGFloat(width)
-            let w = rect.width * CGFloat(width)
-            let h = rect.height * CGFloat(height)
-            let y = CGFloat(height) - rect.minY * CGFloat(height) - h
-            context.fill(CGRect(x: x, y: y, width: w, height: h))
-        }
+            context.setFillColor(NSColor.black.cgColor)
+            for rect in rects {
+                // 归一化坐标（左上原点）→ 位图坐标（左下原点）
+                let x = rect.minX * CGFloat(width)
+                let w = rect.width * CGFloat(width)
+                let h = rect.height * CGFloat(height)
+                let y = CGFloat(height) - rect.minY * CGFloat(height) - h
+                context.fill(CGRect(x: x, y: y, width: w, height: h))
+            }
 
-        // 自由画笔：线宽按图片宽度取比例，保证在不同分辨率下观感一致
-        if !strokes.isEmpty {
+            // 自由画笔：线宽按图片宽度取比例，保证在不同分辨率下观感一致
             context.setStrokeColor(NSColor.black.cgColor)
             context.setLineWidth(max(2, CGFloat(width) * 0.006))
             context.setLineCap(.round)
             context.setLineJoin(.round)
             for stroke in strokes where stroke.count > 1 {
-                context.beginPath()
-                for (index, point) in stroke.enumerated() {
-                    let pt = CGPoint(x: point.x * CGFloat(width),
-                                     y: CGFloat(height) - point.y * CGFloat(height))
-                    if index == 0 { context.move(to: pt) } else { context.addLine(to: pt) }
-                }
+                context.addLines(between: stroke.map {
+                    CGPoint(x: $0.x * CGFloat(width), y: CGFloat(height) - $0.y * CGFloat(height))
+                })
                 context.strokePath()
             }
-        }
 
-        guard let output = context.makeImage() else {
-            throw ConversionError.failed("渲染失败")
+            guard let output = context.makeImage() else {
+                throw ConversionError.failed("渲染失败")
+            }
+            return output
         }
-
-        let destination = OutputNaming.path(for: url, suffix: "-涂黑")
-        try Engine.writeBitmap(output, to: destination)
-        return destination
     }
 }
 
-struct RedactEditorView: View {
+@MainActor
+struct RedactEditor: View {
+    private static let panel = PanelKit()
     @ObservedObject var model: RedactModel
-    var onSave: () -> Void
-    var onCancel: () -> Void
 
-    @State private var dragStart: CGPoint?
+    static func present(url: URL) {
+        guard let image = NSImage(contentsOf: url) else { return Feedback.alert("读不到这张图片") }
+        let model = RedactModel(url: url, image: image)
+        panel.show("涂黑", width: 780, height: 600, content: Self(model: model))
+    }
 
     var body: some View {
         VStack(spacing: 10) {
-            GeometryReader { geo in
-                let fitted = EditorGeometry.fittedRect(model.image.size, in: geo.size)
-                ZStack(alignment: .topLeading) {
-                    Image(nsImage: model.image)
-                        .resizable()
-                        .interpolation(.high)
-                        .frame(width: fitted.width, height: fitted.height)
-                        .position(x: fitted.midX, y: fitted.midY)
-
-                    ForEach(Array(model.rects.enumerated()), id: \.offset) { _, rect in
-                        Rectangle()
-                            .fill(Color.black)
-                            .frame(width: rect.width * fitted.width, height: rect.height * fitted.height)
-                            .position(x: fitted.minX + (rect.midX) * fitted.width,
-                                      y: fitted.minY + (rect.midY) * fitted.height)
-                    }
-
-                    ForEach(Array(model.strokes.enumerated()), id: \.offset) { _, stroke in
-                        strokePath(stroke, in: fitted)
-                            .stroke(Color.black, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
-                    }
-                    strokePath(model.currentStroke, in: fitted)
-                        .stroke(Color.black.opacity(0.85),
-                                style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
-
-                    if let draft = model.draft {
-                        Rectangle()
-                            .fill(Color.black.opacity(0.75))
-                            .overlay(Rectangle().strokeBorder(Palette.brand, lineWidth: 1.2))
-                            .frame(width: draft.width * fitted.width, height: draft.height * fitted.height)
-                            .position(x: fitted.minX + draft.midX * fitted.width,
-                                      y: fitted.minY + draft.midY * fitted.height)
-                    }
+            EditorCanvas(image: model.image, minimumDistance: 1, drag: model.drag) { fitted, _ in
+                ForEach(Array(model.rects.enumerated()), id: \.offset) { _, rect in
+                    Rectangle()
+                        .fill(Color.black)
+                        .editorRegion(rect, in: fitted)
                 }
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 1)
-                        .onChanged { value in
-                            if model.mode == .redact {
-                                let start = dragStart ?? value.startLocation
-                                dragStart = start
-                                model.draft = EditorGeometry.normalized(from: start, to: value.location, in: fitted)
-                            } else {
-                                if model.currentStroke.isEmpty {
-                                    model.currentStroke.append(EditorGeometry.normalizePoint(value.startLocation, in: fitted))
-                                }
-                                let point = EditorGeometry.normalizePoint(value.location, in: fitted)
-                                if model.currentStroke.last != point { model.currentStroke.append(point) }
-                            }
-                        }
-                        .onEnded { value in
-                            if model.mode == .redact {
-                                let start = dragStart ?? value.startLocation
-                                dragStart = nil
-                                let rect = EditorGeometry.normalized(from: start, to: value.location, in: fitted)
-                                model.draft = nil
-                                if rect.width > 0.01 && rect.height > 0.01 {
-                                    model.rects.append(rect)
-                                }
-                            } else {
-                                if model.currentStroke.isEmpty {
-                                    model.currentStroke.append(EditorGeometry.normalizePoint(value.startLocation, in: fitted))
-                                }
-                                let end = EditorGeometry.normalizePoint(value.location, in: fitted)
-                                if model.currentStroke.last != end { model.currentStroke.append(end) }
-                                if model.currentStroke.count > 1 {
-                                    model.strokes.append(model.currentStroke)
-                                }
-                                model.currentStroke = []
-                            }
-                        }
-                )
+
+                ForEach(Array(model.strokes.enumerated()), id: \.offset) { _, stroke in
+                    strokePath(stroke, in: fitted)
+                        .stroke(Color.black, style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+                }
+                strokePath(model.currentStroke, in: fitted)
+                    .stroke(Color.black.opacity(0.85),
+                            style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+
+                if let draft = model.draft {
+                    Rectangle()
+                        .fill(Color.black.opacity(0.75))
+                        .overlay(Rectangle().strokeBorder(Palette.brand, lineWidth: 1.2))
+                        .editorRegion(draft, in: fitted)
+                }
             }
 
             HStack(spacing: 8) {
@@ -193,11 +131,7 @@ struct RedactEditorView: View {
                 Spacer()
                 Button("撤销") { model.undo() }
                     .disabled(!model.canUndo)
-                Button("取消") { onCancel() }
-                    .keyboardShortcut(.escape, modifiers: [])
-                Button("保存") { onSave() }
-                    .keyboardShortcut(.return, modifiers: [])
-                    .buttonStyle(.borderedProminent)
+                Self.panel.editorButtons("保存", source: model.url, write: model.render)
             }
         }
         .padding(16)
@@ -207,12 +141,10 @@ struct RedactEditorView: View {
     }
 
     private func strokePath(_ points: [CGPoint], in rect: CGRect) -> Path {
-        var path = Path()
-        for (index, point) in points.enumerated() {
-            let pt = CGPoint(x: rect.minX + point.x * rect.width,
-                             y: rect.minY + point.y * rect.height)
-            if index == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+        Path { path in
+            path.addLines(points.map {
+                CGPoint(x: rect.minX + $0.x * rect.width, y: rect.minY + $0.y * rect.height)
+            })
         }
-        return path
     }
 }

@@ -1,37 +1,10 @@
 import AppKit
 import SwiftUI
 
-// MARK: - 裁剪编辑器
-
 @MainActor
-enum CropEditor {
-    private static let panel = PanelKit()
-
-    static func present(url: URL) {
-        guard let image = NSImage(contentsOf: url) else {
-            Feedback.alert("读不到这张图片：\(url.lastPathComponent)")
-            return
-        }
-
-        let model = CropModel(url: url, image: image)
-        let content = CropEditorView(model: model, onApply: {
-            Feedback.save(url, dismiss: panel.hide, write: model.performCrop)
-        }, onCancel: panel.hide)
-        panel.showWindow("裁剪", size: NSSize(width: 720, height: 560), content: content)
-    }
-}
-
-@MainActor
-final class CropModel: ObservableObject {
-    let url: URL
-    let image: NSImage
+final class CropModel: ImageEdit, ObservableObject {
     /// 归一化选择框（0-1，原点左上）
     @Published var selection = CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8)
-
-    init(url: URL, image: NSImage) {
-        self.url = url
-        self.image = image
-    }
 
     var pixelSize: CGSize {
         guard let rep = image.representations.first else { return image.size }
@@ -43,39 +16,23 @@ final class CropModel: ObservableObject {
                height: (pixelSize.height * selection.height).rounded())
     }
 
-    enum Aspect: String, CaseIterable, Identifiable {
-        case free, square, fourThree, sixteenNine, nineSixteen
-        var id: String { rawValue }
-        var title: String {
-            switch self {
-            case .free: return "自由"
-            case .square: return "1:1"
-            case .fourThree: return "4:3"
-            case .sixteenNine: return "16:9"
-            case .nineSixteen: return "9:16"
-            }
-        }
-        var ratio: CGFloat? {
-            switch self {
-            case .free: return nil
-            case .square: return 1
-            case .fourThree: return 4.0 / 3.0
-            case .sixteenNine: return 16.0 / 9.0
-            case .nineSixteen: return 9.0 / 16.0
-            }
-        }
+    struct Aspect {
+        let title: String
+        let ratio: CGFloat?
+
+        static let allCases = [
+            Aspect(title: "自由", ratio: nil), Aspect(title: "1:1", ratio: 1),
+            Aspect(title: "4:3", ratio: 4 / 3), Aspect(title: "16:9", ratio: 16 / 9),
+            Aspect(title: "9:16", ratio: 9 / 16),
+        ]
     }
 
     /// 按比例把选区收成居中矩形
     func applyAspect(_ aspect: Aspect) {
         guard let ratio = aspect.ratio else { return }
         let imageRatio = pixelSize.width / max(pixelSize.height, 1)
-        var width: CGFloat = 0.8
-        var height = width * imageRatio / ratio
-        if height > 0.8 {
-            height = 0.8
-            width = height * ratio / imageRatio
-        }
+        let width = min(0.8, 0.8 * ratio / imageRatio)
+        let height = min(0.8, 0.8 * imageRatio / ratio)
         selection = CGRect(x: (1 - width) / 2, y: (1 - height) / 2, width: width, height: height)
     }
 
@@ -90,35 +47,36 @@ final class CropModel: ObservableObject {
     }
 
     func performCrop() throws -> URL {
-        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-            throw ConversionError.failed("无法解码图片")
+        try save("-裁剪") { cgImage in
+            let width = CGFloat(cgImage.width)
+            let height = CGFloat(cgImage.height)
+            let rect = CGRect(
+                x: (selection.minX * width).rounded(),
+                y: (selection.minY * height).rounded(),
+                width: max(1, (selection.width * width).rounded()),
+                height: max(1, (selection.height * height).rounded())
+            )
+            guard let cropped = cgImage.cropping(to: rect) else {
+                throw ConversionError.failed("裁剪失败")
+            }
+            return cropped
         }
-        let width = CGFloat(cgImage.width)
-        let height = CGFloat(cgImage.height)
-        let rect = CGRect(
-            x: (selection.minX * width).rounded(),
-            y: (selection.minY * height).rounded(),
-            width: max(1, (selection.width * width).rounded()),
-            height: max(1, (selection.height * height).rounded())
-        )
-        guard let cropped = cgImage.cropping(to: rect) else {
-            throw ConversionError.failed("裁剪失败")
-        }
-
-        let destination = OutputNaming.path(for: url, suffix: "-裁剪")
-        try Engine.writeBitmap(cropped, to: destination)
-        return destination
     }
 }
 
-struct CropEditorView: View {
+@MainActor
+struct CropEditor: View {
+    private static let panel = PanelKit()
     @ObservedObject var model: CropModel
-    @AppStorage("totori.theme") private var themeRaw: String = FanTheme.forest.rawValue
-    private var theme: FanTheme { FanTheme(rawValue: themeRaw) ?? .forest }
-    var onApply: () -> Void
-    var onCancel: () -> Void
+    @AppStorage("totori.theme") private var themeRaw = FanTheme.forest.rawValue
 
-    @State private var dragStart: CGPoint?
+    static func present(url: URL) {
+        guard let image = NSImage(contentsOf: url) else {
+            return Feedback.alert("读不到这张图片：\(url.lastPathComponent)")
+        }
+        let model = CropModel(url: url, image: image)
+        panel.showWindow("裁剪", size: NSSize(width: 720, height: 560), content: Self(model: model))
+    }
 
     var body: some View {
         VStack(spacing: 12) {
@@ -126,78 +84,41 @@ struct CropEditorView: View {
                 .font(.system(size: Palette.TypeSize.label, weight: .medium))
                 .foregroundStyle(.secondary)
 
-            GeometryReader { geo in
-                let fitted = EditorGeometry.fittedRect(model.image.size, in: geo.size)
-                ZStack(alignment: .topLeading) {
-                    Image(nsImage: model.image)
-                        .resizable()
-                        .interpolation(.high)
-                        .frame(width: fitted.width, height: fitted.height)
-                        .position(x: fitted.midX, y: fitted.midY)
-
-                    // 选择框
-                    let box = CGRect(
-                        x: fitted.minX + model.selection.minX * fitted.width,
-                        y: fitted.minY + model.selection.minY * fitted.height,
-                        width: model.selection.width * fitted.width,
-                        height: model.selection.height * fitted.height
-                    )
-
-                    Rectangle()
-                        .fill(Color.black.opacity(0.45))
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .mask(
-                            ZStack {
-                                Rectangle().fill(.white)
-                                Rectangle().fill(.black)
-                                    .frame(width: box.width, height: box.height)
-                                    .position(x: box.midX, y: box.midY)
-                                    .blendMode(.destinationOut)
-                            }
-                            .compositingGroup()
-                        )
-                        .allowsHitTesting(false)
-
-                    Rectangle()
-                        .strokeBorder(Palette.brand, lineWidth: 1.5)
-                        .frame(width: box.width, height: box.height)
-                        .position(x: box.midX, y: box.midY)
-                        .allowsHitTesting(false)
+            EditorCanvas(image: model.image, minimumDistance: 2, drag: { start, end, fitted, ended in
+                if !ended {
+                    model.selection = EditorGeometry.normalized(from: start, to: end, in: fitted,
+                                                                 minimum: 0.02, fallback: model.selection)
                 }
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 2)
-                        .onChanged { value in
-                            let start = dragStart ?? value.startLocation
-                            dragStart = start
-                            model.selection = EditorGeometry.normalized(from: start, to: value.location, in: fitted,
-                                                                          minimum: 0.02, fallback: model.selection)
+            }) { fitted, size in
+                Rectangle()
+                    .fill(Color.black.opacity(0.45))
+                    .frame(width: size.width, height: size.height)
+                    .mask(
+                        ZStack {
+                            Rectangle().fill(.white)
+                            Rectangle().fill(.black)
+                                .editorRegion(model.selection, in: fitted)
+                                .blendMode(.destinationOut)
                         }
-                        .onEnded { _ in dragStart = nil }
-                )
+                        .compositingGroup()
+                    )
+                    .allowsHitTesting(false)
+
+                Rectangle()
+                    .strokeBorder(Palette.brand, lineWidth: 1.5)
+                    .editorRegion(model.selection, in: fitted)
+                    .allowsHitTesting(false)
             }
 
             HStack(spacing: 8) {
-                ForEach(CropModel.Aspect.allCases) { aspect in
+                ForEach(CropModel.Aspect.allCases, id: \.title) { aspect in
                     Button(aspect.title) { model.applyAspect(aspect) }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                 }
                 Spacer()
-                Text("宽").font(.system(size: Palette.TypeSize.micro)).foregroundStyle(.secondary)
-                TextField("", value: Binding(
-                    get: { Int(model.cropPixels.width) },
-                    set: { model.applyPixelSize(width: CGFloat($0), height: model.cropPixels.height) }
-                ), format: .number)
-                .frame(width: 64)
-                .textFieldStyle(.roundedBorder)
-                Text("高").font(.system(size: Palette.TypeSize.micro)).foregroundStyle(.secondary)
-                TextField("", value: Binding(
-                    get: { Int(model.cropPixels.height) },
-                    set: { model.applyPixelSize(width: model.cropPixels.width, height: CGFloat($0)) }
-                ), format: .number)
-                .frame(width: 64)
-                .textFieldStyle(.roundedBorder)
+                dimension("宽", \.width)
+                dimension("高", \.height)
             }
 
             HStack(spacing: 10) {
@@ -205,11 +126,7 @@ struct CropEditorView: View {
                     .font(.system(size: Palette.TypeSize.caption))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("取消") { onCancel() }
-                    .keyboardShortcut(.escape, modifiers: [])
-                Button("裁剪") { onApply() }
-                    .keyboardShortcut(.return, modifiers: [])
-                    .buttonStyle(.borderedProminent)
+                Self.panel.editorButtons("裁剪", source: model.url, write: model.performCrop)
             }
         }
         .padding(16)
@@ -217,32 +134,19 @@ struct CropEditorView: View {
         .tint(Palette.brand)
         .background(Palette.surface)
     }
-}
 
-/// 裁剪与涂黑共用的画布坐标变换。
-enum EditorGeometry {
-    static func fittedRect(_ imageSize: CGSize, in size: CGSize) -> CGRect {
-        guard imageSize.width > 0, imageSize.height > 0 else { return .zero }
-        let scale = min(size.width / imageSize.width, size.height / imageSize.height)
-        let width = imageSize.width * scale
-        let height = imageSize.height * scale
-        return CGRect(x: (size.width - width) / 2, y: (size.height - height) / 2,
-                      width: width, height: height)
-    }
-
-    static func normalizePoint(_ point: CGPoint, in rect: CGRect) -> CGPoint {
-        guard rect.width > 0, rect.height > 0 else { return .zero }
-        return CGPoint(x: max(0, min(1, (point.x - rect.minX) / rect.width)),
-                       y: max(0, min(1, (point.y - rect.minY) / rect.height)))
-    }
-
-    static func normalized(from start: CGPoint, to end: CGPoint, in rect: CGRect,
-                           minimum: CGFloat = 0, fallback: CGRect = .zero) -> CGRect {
-        guard rect.width > 0, rect.height > 0 else { return fallback }
-        let a = normalizePoint(start, in: rect)
-        let b = normalizePoint(end, in: rect)
-        let w = max(minimum, abs(a.x - b.x))
-        let h = max(minimum, abs(a.y - b.y))
-        return CGRect(x: min(a.x, b.x, 1 - w), y: min(a.y, b.y, 1 - h), width: w, height: h)
+    @ViewBuilder
+    private func dimension(_ label: String, _ key: WritableKeyPath<CGSize, CGFloat>) -> some View {
+        Text(label).font(.system(size: Palette.TypeSize.micro)).foregroundStyle(.secondary)
+        TextField("", value: Binding(
+            get: { Int(model.cropPixels[keyPath: key]) },
+            set: { value in
+                var size = model.cropPixels
+                size[keyPath: key] = CGFloat(value)
+                model.applyPixelSize(width: size.width, height: size.height)
+            }
+        ), format: .number)
+        .frame(width: 64)
+        .textFieldStyle(.roundedBorder)
     }
 }

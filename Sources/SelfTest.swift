@@ -228,7 +228,7 @@ final class SelfTest {
                     model.strokes = [[CGPoint(x: 0.5, y: 0.5), CGPoint(x: 0.6, y: 0.6), CGPoint(x: 0.7, y: 0.55)]]
                     return try model.render()
                 }
-                try require(TrimExport.size(out) > 0, "标注渲染失败")
+                try require(Engine.fileSize(out) > 0, "标注渲染失败")
                 return out.lastPathComponent
             }
         }
