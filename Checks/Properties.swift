@@ -144,8 +144,10 @@ enum Properties {
     }
 
     static func remux() {
+        let groups = [[], ["aac"], ["aac","aac"], ["flac","opus"], ["flac","aac"], ["aac","unknown"],
+                      ["unknown"], ["flac","pcm_s16le","aac"], ["opus","unknown","pcm_s24be","aac"]]
         for codec in ["h264","hevc","vp9"] {
-            for audio in [[], ["aac"], ["aac","aac"], ["flac","opus"], ["flac","aac"], ["aac","unknown"], ["unknown"]] {
+            for audio in groups {
                 for ext in ["mp4","mov","mkv","webm","prores","hevc"] {
                     var info = Engine.MediaProbe()
                     info.inspected = true
@@ -153,28 +155,35 @@ enum Properties {
                     info.audio = audio
                     info.subtitles = ["subrip","ass"]
                     let aac = audio.allSatisfy { $0 == "aac" }
-                    let sound = ext == "mkv" ? !audio.contains("unknown") : aac && ["mp4","mov","hevc"].contains(ext)
-                    let compatible = ext == "mkv" ? codec != "vp9" && sound
+                    let compatible = ext == "mkv" ? codec != "vp9" && audio.allSatisfy { ["flac","opus","aac"].contains($0) }
                         : ["mp4","mov"].contains(ext) && codec == "h264" && aac
-                    for source in ["m4v", "mp4", "mov", "mkv"] {
+                    for source in ["m4v", "mp4", "mov", "mkv", "webm"] {
                         let plan = info.copyPlan(from: source, to: ext, options: .none)
-                        precondition(plan.audio == (sound && !audio.isEmpty))
-                        precondition(plan.video == (compatible && source != ext))
+                        precondition(plan.video == (source != "webm" && compatible && source != ext))
+                        for (i, track) in audio.enumerated() {
+                            let keep = ext == "mkv" ? track != "unknown"
+                                : source != "webm" && ["mp4","mov","hevc"].contains(ext) && track == "aac"
+                            precondition(plan.audio.contains(i) == keep)
+                            var changed = info
+                            changed.audio[i] = "different"
+                            precondition(info.matchesTracks(changed, copied: plan) != keep)
+                        }
                     }
-                    precondition(info.copyPlan(from: "avi", to: ext, options: .none) == (false,false))
+                    precondition(info.copyPlan(from: "avi", to: ext, options: .none) == Engine.CopyPlan())
                     for preset in CompressionPreset.allCases {
-                        precondition(info.copyPlan(from: "m4v", to: ext, options: .make(preset)) == (false,false))
+                        precondition(info.copyPlan(from: "m4v", to: ext, options: .make(preset)) == Engine.CopyPlan())
                     }
-                    precondition(info.matchesTracks(info, copied: true))
+                    let all = Engine.CopyPlan(video: true, audio: IndexSet(audio.indices))
+                    precondition(info.matchesTracks(info, copied: all))
                     var saved = info
                     saved.subtitles.removeLast()
-                    precondition(!info.matchesTracks(saved, copied: false))
+                    precondition(!info.matchesTracks(saved, copied: Engine.CopyPlan()))
                     saved = info
                     saved.audio.append("aac")
-                    precondition(!info.matchesTracks(saved, copied: true))
+                    precondition(!info.matchesTracks(saved, copied: all))
                     saved = info
                     saved.width = 128
-                    precondition(!info.matchesTracks(saved, copied: true))
+                    precondition(!info.matchesTracks(saved, copied: all))
                 }
             }
         }

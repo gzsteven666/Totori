@@ -1,7 +1,7 @@
 """Run with uv run --no-project --with z3-solver==4.13.4.0 scripts/prove-invariants.py.
 These are models of the Swift rules, not a verified translation of Swift.
 """
-from z3 import (And, Bool, FPVal, Float64, If, Implies, Ints, Not, Or, RealVal, Reals, RNE,
+from z3 import (And, Bool, Consts, Datatype, FPVal, Float64, If, Implies, IntSort, Ints, Not, Or, RealVal, Reals, RNE,
                 Solver, fpAdd, fpDiv, fpEQ, fpMul, sat, unsat)
 
 
@@ -74,16 +74,22 @@ check("retry: combined hardware would need another fallback", Implies(retry, Not
       counterexample=True)
 check("retry: timeout is final", Not(retry), timeout)
 
-# The default movie path can preserve audio even if the video must be encoded.
-preset, movie, compatible, same, audio_ok, has_audio = map(
-    Bool, ("preset", "eligible_movie", "compatible_video", "same", "audio_ok", "has_audio"))
-eligible = And(movie, Not(preset), audio_ok)
-remux = And(eligible, Not(same), compatible)
-audio_copy = And(eligible, has_audio)
-check("movie: incompatible audio prevents copying", Not(Or(remux, audio_copy)), Not(audio_ok))
-check("movie: remux preserves present audio", audio_copy, remux, has_audio)
+# Project copyPlan onto any one present audio track. "other_ok" covers all remaining tracks.
+preset, inspected, movie, webm, mkv, compatible, same, audio_ok, pcm, other_ok = map(
+    Bool, ("preset", "inspected", "eligible_movie", "webm", "mkv", "compatible_video", "same",
+           "compatible_track", "mkv_pcm", "other_tracks_compatible"))
+eligible = And(inspected, Not(preset))
+remux = And(eligible, movie, Not(same), compatible, audio_ok, other_ok)
+audio_copy = And(eligible, Or(movie, And(mkv, webm)), Or(audio_ok, And(mkv, pcm)))
+check("movie: incompatible audio prevents remux", Not(remux), Not(And(audio_ok, other_ok)))
+check("movie: remux preserves present audio", audio_copy, remux)
 check("movie: explicit quality disables copying", Not(Or(remux, audio_copy)), preset)
 check("movie: audio copy implies video copy", Implies(audio_copy, remux), same, counterexample=True)
+check("movie: mixed tracks must all be re-encoded", Not(audio_copy), movie, audio_ok, Not(other_ok),
+      counterexample=True)
+check("movie: eligible track survives incompatible neighbors", audio_copy,
+      eligible, movie, audio_ok, Not(other_ok))
+check("movie: never copy unsupported audio", Not(audio_copy), Not(audio_ok), Not(And(mkv, pcm)))
 
 # Petal radius before rounding. At least one axis separates the two inflated rectangles.
 dx, dy, width_x, height_y, radius = Reals("dx dy width_x height_y radius")
@@ -103,6 +109,34 @@ check("batch: distinct ordered slots", And(base <= base + x, base + x < base + y
 check("batch: prefix, group and cancelled suffix partition",
       If(x < base, 1, 0) + If(And(x >= base, x < stop), 1, 0) + If(x >= stop, 1, 0) == 1,
       *group, 0 <= x, x < total)
+
+# Exact arithmetic for the application progress formula. A prior success was removed before retry.
+old_count, kept = Ints("original_count remaining_successes")
+f, g = Reals("fraction next_fraction")
+check("retry: old completed count is nonnegative", kept - (old_count - total) >= 0,
+      old_count == 2, kept == 0, total == 1, counterexample=True)
+current, later = base + f * width, base + g * width
+check("retry: bounded and monotone within each group", And(0 <= current, current <= later, later <= stop),
+      *group, f >= 0, f <= g, g <= 1)
+check("retry: positive progress before first completion", And(current > 0, current < total),
+      *group, base == 0, f > 0, f < 1)
+
+# A normalized stem consists of a base plus zero or more canonical numeric suffixes.
+# A numbered stem has a unique parent. Swift can also conservatively serialize extra names.
+Stem = Datatype("Stem")
+Stem.declare("raw", ("base", IntSort()))
+Stem.declare("numbered", ("parent", Stem), ("suffix", IntSort()))
+Stem = Stem.create()
+left, right = Consts("left right", Stem)
+i, j = Ints("left_candidate right_candidate")
+a = If(i == 1, left, Stem.numbered(left, i))
+b = If(j == 1, right, Stem.numbered(right, j))
+distinct = [left != right, i >= 1, j >= 1]
+check("naming: different input stems suffice", a != b, *distinct,
+      right == Stem.numbered(left, 2), i == 2, j == 1, counterexample=True)
+check("naming: independent candidate sets", a != b, *distinct,
+      Implies(Stem.is_numbered(left), Stem.parent(left) != right),
+      Implies(Stem.is_numbered(right), Stem.parent(right) != left))
 
 # PDF batches. Each non-empty flush publishes progress for contiguous pages in source order.
 pages, end, batch, offset = Ints("pages end batch offset")

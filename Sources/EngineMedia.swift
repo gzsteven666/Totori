@@ -30,9 +30,9 @@ extension Engine {
         progress(0.02)
 
         let ext = source.pathExtension.lowercased()
-        let (copy, copyAudio) = info.copyPlan(from: ext, to: format.ext, options: options)
+        let copy = info.copyPlan(from: ext, to: format.ext, options: options)
         var args = ["-hide_banner", "-nostdin", "-y"]
-        if !copy && info.useHardwareDecode(for: format.ext) { args += ["-hwaccel", "auto"] }
+        if !copy.video && info.useHardwareDecode(for: format.ext) { args += ["-hwaccel", "auto"] }
         args += ["-i", source.path]
         args += streamMapping(for: format.ext)
 
@@ -44,7 +44,7 @@ extension Engine {
         switch format.ext {
         case "mp4", "mov", "hevc", "mkv":
             let mov = format.ext == "mov"
-            if copy {
+            if copy.video {
                 args += ["-c:v", "copy"]
             } else if container == "mkv" {
                 args += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "\(options.videoCRF)"]
@@ -55,7 +55,10 @@ extension Engine {
                 args += hevc ? ["-c:v", "hevc_videotoolbox", "-tag:v", "hvc1"] : ["-c:v", "h264_videotoolbox"]
                 args += ["-b:v", rate]
             }
-            args += copyAudio ? ["-c:a", "copy"] : ["-c:a", "aac", "-b:a", mov ? "192k" : "160k"]
+            for i in info.audio.indices {
+                args += copy.audio.contains(i) ? ["-c:a:\(i)", "copy"]
+                    : ["-c:a:\(i)", "aac", "-b:a:\(i)", mov ? "192k" : "160k"]
+            }
             if container != "mkv" { args += ["-movflags", "+faststart"] }
         case "prores":
             // ProRes 422（profile 2），音频用无损 PCM，方便剪辑软件直接用
@@ -115,7 +118,7 @@ extension Engine {
         }
         if multi {
             let saved = try probeMedia(output)
-            guard info.matchesTracks(saved, copied: copy), !copyAudio || saved.audio == info.audio else {
+            guard info.matchesTracks(saved, copied: copy) else {
                 throw ConversionError.failed("输出轨道校验失败，未发布文件。请尝试 MKV 或检查源文件")
             }
         }
@@ -183,6 +186,11 @@ extension Engine {
         }
     }
 
+    struct CopyPlan: Equatable {
+        var video = false
+        var audio = IndexSet()
+    }
+
     /// ffprobe 读到的源文件信息；读不到的字段保持 nil / 0，调用方各自回退。
     struct MediaProbe: Equatable {
         var duration: Double = 0
@@ -199,14 +207,21 @@ extension Engine {
         var audio: [String] = []
         var subtitles: [String] = []
 
-        // 音频是否可复制只判定一次。兼容 MKV 的音轨即使画面重编码也可原样保留。
-        func copyPlan(from source: String, to ext: String, options: CompressionOptions) -> (video: Bool, audio: Bool) {
-            guard inspected, options.preset == nil, ["mp4", "mov", "m4v", "mkv"].contains(source),
-                  ["mp4", "mov", "hevc", "mkv"].contains(ext),
-                  audio.allSatisfy({ $0 == "aac" || (ext == "mkv" && ["ac3","eac3","mp3","flac","opus","alac"].contains($0)) })
-            else { return (false, false) }
-            let compatible = videoCodec == "h264" || (ext == "mkv" && videoCodec == "hevc")
-            return (source != ext && ext != "hevc" && compatible, !audio.isEmpty)
+        func copyPlan(from source: String, to ext: String, options: CompressionOptions) -> CopyPlan {
+            let mkv = ext == "mkv"
+            let movie = ["mp4", "mov", "m4v", "mkv"].contains(source)
+            guard inspected, options.preset == nil, movie || (mkv && source == "webm"),
+                  ["mp4", "mov", "hevc", "mkv"].contains(ext) else { return CopyPlan() }
+            func compatible(_ codec: String) -> Bool {
+                codec == "aac" || (mkv && ["ac3","eac3","mp3","flac","opus","alac"].contains(codec))
+            }
+            // 换封装维持原条件。重编码画面时逐轨选音频，避免一条不兼容音轨触发整组转码。
+            let video = movie && source != ext && ext != "hevc" && audio.allSatisfy(compatible)
+                && (videoCodec == "h264" || (mkv && videoCodec == "hevc"))
+            let pcm = ["pcm_u8", "pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_f32le", "pcm_f64le",
+                       "pcm_s16be", "pcm_s24be", "pcm_s32be"]
+            let indices = audio.indices.filter { compatible(audio[$0]) || (mkv && pcm.contains(audio[$0])) }
+            return CopyPlan(video: video, audio: IndexSet(indices))
         }
 
         func useHardwareDecode(for ext: String) -> Bool {
@@ -214,11 +229,11 @@ extension Engine {
             return videoCodec == "hevc" || (videoCodec == "h264" && (height ?? 0) >= 1080)
         }
 
-        func matchesTracks(_ saved: MediaProbe, copied: Bool) -> Bool {
+        func matchesTracks(_ saved: MediaProbe, copied: CopyPlan) -> Bool {
             guard saved.inspected, saved.audio.count == audio.count, saved.subtitles.count == subtitles.count,
                   (videoCodec == nil) == (saved.videoCodec == nil) else { return false }
-            return !copied || (saved.videoCodec == videoCodec && saved.audio == audio &&
-                saved.width == width && saved.height == height)
+            guard copied.audio.allSatisfy({ saved.audio[$0] == audio[$0] }) else { return false }
+            return !copied.video || (saved.videoCodec == videoCodec && saved.width == width && saved.height == height)
         }
     }
 

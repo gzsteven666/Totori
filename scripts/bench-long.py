@@ -1,6 +1,7 @@
 """Compare Release checks builds. Use only a new temporary directory for outputs."""
 import argparse
 import filecmp
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -53,6 +54,13 @@ def tracks(path, audio=2):
     return streams, hashes, subs
 
 
+def summarize(times, **details):
+    # Fail fast on errors. Only complete, verified pairs get a summary.
+    medians = list(map(median, times))
+    print(json.dumps(dict(**details, errors=0, rounds=len(times[0]), median=medians,
+                          ranges=[[min(t), max(t)] for t in times], speedup=medians[0]/medians[1])), flush=True)
+
+
 def compare(binaries, root, name, ext, count, rounds):
     times = [[], []]
     video = name == "long.mp4"
@@ -72,23 +80,37 @@ def compare(binaries, root, name, ext, count, rounds):
                     raise ValueError("media stream, language, subtitle text or timing changed")
             else:
                 files = sorted(p.name for p in out[0].iterdir())
-                if len(files) != count or files != sorted(p.name for p in out[1].iterdir()):
+                if (len(files) != count or files != sorted(p.name for p in out[1].iterdir())
+                        or any(not f.endswith("." + ext) or not (out[1]/f).stat().st_size for f in files)):
                     raise ValueError("missing output")
                 if not all(filecmp.cmp(out[0]/f, out[1]/f, shallow=False) for f in files):
                     raise ValueError("different image bytes")
-            print(name, n + 1, times[0][-1], times[1][-1], flush=True)
-    print(json.dumps(dict(case=name, count=count, ms=times, speedup=median(times[0])/median(times[1]))), flush=True)
+            if n == 0 and not video:
+                digest = hashlib.sha256()
+                for f in files:
+                    digest.update(f.encode())
+                    digest.update(hashlib.sha256((out[1] / f).read_bytes()).digest())
+            print(name, ext, n + 1, times[0][-1], times[1][-1], "files=", count, "errors=0", flush=True)
+    summarize(times, case=name, target=ext, count=count, ms=times,
+              sha256=expected[1].decode().splitlines() if video else digest.hexdigest())
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
+    parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--webp", action="store_true", help="also check 600 PNG and 120 JPEG inputs to WebP")
     args = parser.parse_args()
+    if args.rounds < 1:
+        parser.error("--rounds must be positive")
     binaries = [args.before.resolve(), args.after.resolve()]
     with TemporaryDirectory() as temp:
         root = Path(temp)
         generate(root)
-        compare(binaries, root, "long.mp4", "mkv", 1, 3)
-        compare(binaries, root, "small", "jpg", 600, 3)
-        compare(binaries, root, "hd", "png", 120, 3)
+        compare(binaries, root, "long.mp4", "mkv", 1, args.rounds)
+        compare(binaries, root, "small", "jpg", 600, args.rounds)
+        compare(binaries, root, "hd", "png", 120, args.rounds)
+        if args.webp:
+            compare(binaries, root, "small", "webp", 600, args.rounds)
+            compare(binaries, root, "hd", "webp", 120, args.rounds)

@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 import re
 import runpy
-from statistics import median
 from subprocess import check_output, run
 from tempfile import TemporaryDirectory
 
@@ -30,7 +29,11 @@ def fixtures(root):
     ff("-i", "transcode.mkv", "-f", "lavfi", "-i", f"aevalsrc={channels}:s=48000:d=600:c=5.1",
        "-map", "0:v", "-map", "1:a", "-map", "0:a:1", "-map", "0:s", "-c", "copy", "-c:a:0", "flac",
        "-sample_fmt:a:0", "s16", "-metadata:s:a:0", "language=eng", "surround.mkv")
-    return [root / name for name in ("hevc.mkv", "transcode.mkv", "surround.mkv", "encode.mkv")]
+    # A recording with a 5.1 original, alternate AAC tracks and one PCM track.
+    ff("-i", "transcode.mkv", "-i", "surround.mkv", "-map", "0:v", "-map", "1:a:0",
+       *(["-map", "0:a"] * 4), "-map", "0:s", "-c", "copy", "-c:a:4", "pcm_s16le",
+       "-metadata:s:a:4", "language=deu", "-disposition:s:1", "forced", "multitrack.mkv")
+    return [root / name for name in ("hevc.mkv", "transcode.mkv", "surround.mkv", "encode.mkv", "multitrack.mkv")]
 
 
 def video(path):
@@ -62,9 +65,19 @@ def compare_tracks(original, converted):
         raise ValueError("video payload was copied")
 
 
+def audio_layout(path):
+    data = check_output(["ffprobe", "-v", "error", "-show_entries",
+                         "stream=codec_type,codec_name:stream_disposition=default,forced", "-of", "json", path])
+    return [s for s in json.loads(data)["streams"] if s["codec_type"] in ("audio", "subtitle")]
+
+
 def compare(source, binaries, rounds):
     codec, frames = video(source)
-    original = tracks(source)
+    layout = audio_layout(source)
+    audio = sum(s["codec_type"] == "audio" for s in layout)
+    if audio < 2 or len(layout) != audio + 2:
+        raise ValueError("need at least two audio and exactly two subtitle streams")
+    original = tracks(source, audio)
     if codec not in ("hevc", "vp9", "h264") or frames != 14400:
         raise ValueError((codec, frames))
     times = [[], []]
@@ -76,15 +89,17 @@ def compare(source, binaries, rounds):
                                    text=True, timeout=900)
                 times[i].append(float(re.search(r"（([0-9.]+) 秒）", log)[1]))
                 print(codec, n, i, times[i][-1], flush=True)
-            old, new = map(tracks, paths)
+            old, new = [tracks(p, audio) for p in paths]
+            if layout != audio_layout(paths[1]):
+                raise ValueError("audio/subtitle codec, default or forced disposition changed")
             if any(video(p) != ("h264", frames) for p in paths):
                 raise ValueError("video was not re-encoded or packet count changed")
             compare_tracks(original, new)
             if old[1].splitlines()[0] != new[1].splitlines()[0]:
                 raise ValueError("different encoded video payloads")
-    print(json.dumps(dict(file=source.name, source=codec, target="h264", packets=frames, seconds=times,
-                          speedup=median(times[0])/median(times[1]),
-                          sha256=new[1].decode().splitlines(), subtitles_equal=True)), flush=True)
+        print("verified", frames, "frames,", audio, "audio tracks, 2 subtitles, errors=0", flush=True)
+    bench["summarize"](times, file=source.name, source=codec, target="h264", packets=frames, seconds=times,
+                       audio=audio, sha256=new[1].decode().splitlines(), subtitles_equal=True, video_equal=True)
 
 
 if __name__ == "__main__":
@@ -92,7 +107,7 @@ if __name__ == "__main__":
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
     parser.add_argument("sources", type=Path, nargs="*")
-    parser.add_argument("--rounds", type=int, default=2)
+    parser.add_argument("--rounds", type=int, default=5)
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("--rounds must be positive")
