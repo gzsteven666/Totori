@@ -11,17 +11,35 @@ struct InputFile: Identifiable, Hashable {
     }
 }
 
+/// 单个输入只能有一种终态。体积摘要独立保留，压缩无收益时也可说明原因。
 struct ConversionResult: Identifiable, Sendable, Equatable {
+    enum Outcome: Sendable, Equatable {
+        case converted(URL), keptOriginal, cancelled, failed(String)
+    }
     let id = UUID()
     let source: URL
-    var output: URL?
-    var error: String?
-    var keptOriginal = false
-    var cancelled = false
-    var outputSummary: ConversionOutputSummary?
+    let outcome: Outcome
+    let outputSummary: ConversionOutputSummary?
 
+    var output: URL? { if case .converted(let url) = outcome { url } else { nil } }
+    var error: String? { if case .failed(let reason) = outcome { reason } else { nil } }
     var ok: Bool { output != nil }
     var comparison: OutputComparison? { output.map { OutputComparison(source: source, output: $0) } }
+}
+
+struct ConversionCounts {
+    private(set) var converted = 0, retained = 0, cancelled = 0, failed = 0
+
+    init(_ results: some Sequence<ConversionResult>) {
+        for item in results {
+            switch item.outcome {
+            case .converted: converted += 1
+            case .keptOriginal: retained += 1
+            case .cancelled: cancelled += 1
+            case .failed: failed += 1
+            }
+        }
+    }
 }
 
 @MainActor
@@ -52,10 +70,7 @@ final class AppModel: ObservableObject {
     enum Job: Equatable {
         case queued, running(Double?), finished(ConversionResult)
 
-        var result: ConversionResult? {
-            if case .finished(let item) = self { return item }
-            return nil
-        }
+        var result: ConversionResult? { if case .finished(let item) = self { item } else { nil } }
     }
 
     /// 按 URL 原地更新，随 files、进度或任务状态一起发布。列表顺序始终由 files 决定。
@@ -63,19 +78,14 @@ final class AppModel: ObservableObject {
         didSet { cachedCounts = nil }
     }
     var results: [ConversionResult] { files.compactMap { jobs[$0.url]?.result } }
-    private var cachedCounts: (succeeded: Int, failed: Int, cancelled: Int)?
-    private var counts: (succeeded: Int, failed: Int, cancelled: Int) {
+    private var cachedCounts: ConversionCounts?
+    private var counts: ConversionCounts {
         if let cachedCounts { return cachedCounts }
-        var total = (succeeded: 0, failed: 0, cancelled: 0)
-        for case .finished(let item) in jobs.values {
-            if item.ok { total.succeeded += 1 }
-            else if item.cancelled { total.cancelled += 1 }
-            else { total.failed += 1 }
-        }
+        let total = ConversionCounts(jobs.values.lazy.compactMap(\.result))
         cachedCounts = total
         return total
     }
-    var succeededCount: Int { counts.succeeded }
+    var succeededCount: Int { counts.converted }
     var failedCount: Int { counts.failed }
     var cancelledCount: Int { counts.cancelled }
 
@@ -206,9 +216,8 @@ final class AppModel: ObservableObject {
     private func retry(includeCancelled: Bool) {
         guard !isConverting, let lastPlan else { return }
         let pending = files.compactMap { file -> URL? in
-            guard let item = jobs[file.url]?.result, !item.ok,
-                  includeCancelled || !item.cancelled else { return nil }
-            return file.url
+            guard let item = jobs[file.url]?.result else { return nil }
+            return item.error != nil || (includeCancelled && item.outcome == .cancelled) ? file.url : nil
         }
         if !pending.isEmpty { start(lastPlan, urls: pending) }
     }
@@ -256,14 +265,7 @@ final class AppModel: ObservableObject {
             })
             update { model in
                 model.activeCancellation = nil
-                let success = model.succeededCount
-                if cancellation.isCancelled {
-                    model.statusText = "已取消：完成 \(success) 个，失败 \(model.failedCount) 个，未完成 \(model.cancelledCount) 个"
-                } else {
-                    model.statusText = model.failedCount == 0
-                        ? "完成：\(success) 个文件转换成功"
-                        : "完成：成功 \(success) 个，失败 \(model.failedCount) 个"
-                }
+                model.statusText = model.taskSummary
                 RecentTasksStore.shared.record(RecentTaskRecord(
                     title: "转换为 \(plan.format.name)", origin: .mainWindow, items: executed))
             }

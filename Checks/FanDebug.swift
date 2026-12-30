@@ -391,8 +391,7 @@ enum FanDebug {
         // 摆出三种典型状态：已完成（带体积对比）、转换中（带进度）、排队，用来核对行内布局。
         if urls.count >= 3 {
             let result = ConversionResult(
-                source: urls[0], output: urls[0].deletingPathExtension().appendingPathExtension("png"),
-                error: nil,
+                source: urls[0], outcome: .converted(urls[0].deletingPathExtension().appendingPathExtension("png")),
                 outputSummary: ConversionOutputSummary(sourceExtension: "heic", outputExtension: "png",
                                                        sourceBytes: 2_400_000, outputBytes: 5_100_000))
             model.jobs = [urls[0]: .finished(result), urls[1]: .running(0.45), urls[2]: .queued]

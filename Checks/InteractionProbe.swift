@@ -121,7 +121,7 @@ enum InteractionProbe {
             let removed = model.files[1]
             let output = folder.appendingPathComponent("保留的转换结果.jpg")
             try Data("synthetic completed output".utf8).write(to: output)
-            model.jobs[removed.url] = .finished(ConversionResult(source: removed.url, output: output))
+            model.jobs[removed.url] = .finished(.init(source: removed.url, outcome: .converted(output), outputSummary: nil))
             model.activeCancellation = ConversionCancellation()
             model.remove(removed)
             expect(model.files.count == 3, "处理中不能通过移除操作改输入列表")

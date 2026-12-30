@@ -11,14 +11,14 @@ enum WorkflowProbe {
             InputFile.make(base.appendingPathComponent(name + ".png"))
         }
         func success(_ input: InputFile) -> ConversionResult {
-            ConversionResult(source: input.url,
-                             output: base.appendingPathComponent(input.name + ".jpg"), error: nil)
+            let output = base.appendingPathComponent(input.name + ".jpg")
+            return ConversionResult(source: input.url, outcome: .converted(output), outputSummary: nil)
         }
         func failure(_ input: InputFile) -> ConversionResult {
-            ConversionResult(source: input.url, output: nil, error: "合成失败状态")
+            ConversionResult(source: input.url, outcome: .failed("合成失败状态"), outputSummary: nil)
         }
         func cancelled(_ input: InputFile) -> ConversionResult {
-            ConversionResult(source: input.url, output: nil, error: nil, cancelled: true)
+            ConversionResult(source: input.url, outcome: .cancelled, outputSummary: nil)
         }
 
         func jobs(_ items: [ConversionResult]) -> [URL: AppModel.Job] {
@@ -167,7 +167,7 @@ enum WorkflowProbe {
                 let removed = inputs.indices.filter { !survivors.contains($0) }.map { inputs[$0].id }
                 model.remove(ids: Set(removed + [added.id]))
                 let failures = results.filter { $0.error != nil }.count
-                let cancellations = results.filter(\.cancelled).count
+                let cancellations = results.filter { $0.outcome == .cancelled }.count
                 let pending = survivors.count - results.count
                 let expected: MainTaskAction
                 if results.isEmpty { expected = .start }

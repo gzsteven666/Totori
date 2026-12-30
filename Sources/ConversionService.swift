@@ -94,7 +94,7 @@ enum ConversionService {
         while results.count < urls.count {
             let base = results.count
             if cancellation.isCancelled {
-                let skipped = urls[base...].map { ConversionResult(source: $0, cancelled: true) }
+                let skipped = urls[base...].map { ConversionResult(source: $0, outcome: .cancelled, outputSummary: nil) }
                 finish(urls.count, skipped)
                 results += skipped
                 break
@@ -108,7 +108,8 @@ enum ConversionService {
                 orderedMap(width) { offset in
                     let index = base + offset
                     let url = urls[index]
-                    var item = ConversionResult(source: url)
+                    let outcome: ConversionResult.Outcome
+                    var summary: ConversionOutputSummary?
                     do {
                         try cancellation.check()
                         let before = byteCount(url)
@@ -122,17 +123,16 @@ enum ConversionService {
                             progress(index, fractions[offset], fractions.reduce(0,+) / Double(range.count))
                         }
                         if let before, let after = byteCount(output) {
-                            item.outputSummary = ConversionOutputSummary(sourceExtension: url.pathExtension,
+                            summary = ConversionOutputSummary(sourceExtension: url.pathExtension,
                                 outputExtension: output.pathExtension, sourceBytes: before, outputBytes: after)
-                            if compress && after >= before {
-                                try FileManager.default.removeItem(at: output)
-                                item.keptOriginal = true
-                            }
                         } else if compress { throw ConversionError.failed("读不到压缩后文件大小") }
-                        if !item.keptOriginal { item.output = output }
-                    } catch is CancellationError { item.cancelled = true }
-                    catch { item.error = error.localizedDescription }
-                    return item
+                        if compress, let summary, !summary.isSmaller {
+                            try FileManager.default.removeItem(at: output)
+                            outcome = .keptOriginal
+                        } else { outcome = .converted(output) }
+                    } catch is CancellationError { outcome = .cancelled }
+                    catch { outcome = .failed(error.localizedDescription) }
+                    return ConversionResult(source: url, outcome: outcome, outputSummary: summary)
                 }
             }
             finish(range.upperBound, completed)

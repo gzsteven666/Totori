@@ -90,13 +90,13 @@ enum ConversionRunner {
                     if !cancellation.isCancelled { ProgressCenter.shared.update(value) }
                 }
             })
-            let failed = historyItems.filter { $0.error != nil }
-            let cancelledCount = historyItems.filter(\.cancelled).count
+            let failed = historyItems.compactMap { item in item.error.map { (source: item.source, reason: $0) } }
+            let cancelledCount = ConversionCounts(historyItems).cancelled
             var notes: [String] = []
             var savedBytes: Int64 = 0
             for item in historyItems where isCompression {
                 guard let summary = item.outputSummary else { continue }
-                if item.keptOriginal {
+                if item.outcome == .keptOriginal {
                     notes.append("\(item.source.lastPathComponent)：本次编码没有减小体积，保留原文件（\(summary.sourceBytes) → \(summary.outputBytes) 字节）。")
                 } else { savedBytes += summary.sourceBytes - summary.outputBytes }
             }
@@ -104,7 +104,7 @@ enum ConversionRunner {
                 notes.insert("实际节省 \(ByteCountFormatter.string(fromByteCount: savedBytes, countStyle: .file))（\(savedBytes) 字节）", at: 0)
             }
             if cancelledCount > 0 { notes.append("已取消 \(cancelledCount) 个未完成文件，已生成的结果保留。") }
-            notes += failed.map { "\($0.source.lastPathComponent)：\($0.error ?? "")" }
+            notes += failed.map { "\($0.source.lastPathComponent)：\($0.reason)" }
             let retryURLs = failed.map(\.source)
             let record = RecentTaskRecord(title: "\(isCompression ? "压缩为" : "转换为") \(format.name)",
                                           origin: isCompression ? .compression : .petals, items: historyItems,

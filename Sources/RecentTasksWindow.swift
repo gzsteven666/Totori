@@ -40,11 +40,12 @@ private struct RecentTasksView: View {
                     ScrollView {
                         VStack(spacing: 6) {
                             ForEach(store.records) { record in
+                                let summary = record.summary
                                 Button { selectedID = record.id } label: {
                                     VStack(alignment: .leading, spacing: 5) {
                                         Text(record.title).font(.system(size: Palette.TypeSize.label, weight: .semibold))
                                             .lineLimit(1)
-                                        Text(record.summary).font(.system(size: Palette.TypeSize.caption)).lineLimit(2)
+                                        Text(summary).font(.system(size: Palette.TypeSize.caption)).lineLimit(2)
                                         HStack {
                                             Text(record.origin.rawValue)
                                             Spacer()
@@ -58,7 +59,7 @@ private struct RecentTasksView: View {
                                     .contentShape(RoundedRectangle(cornerRadius: Palette.Radius.row))
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel("\(record.title)，\(record.summary)，\(record.origin.rawValue)")
+                                .accessibilityLabel("\(record.title)，\(summary)，\(record.origin.rawValue)")
                                 .accessibilityIdentifier("recent.record.\(record.id.uuidString)")
                             }
                         }
@@ -102,14 +103,15 @@ private struct RecentTaskDetail: View {
                         VStack(alignment: .leading, spacing: 5) {
                             Text(item.source.lastPathComponent).font(.system(size: Palette.TypeSize.label, weight: .medium))
                                 .textSelection(.enabled).help(item.source.path)
-                            if let output = item.output {
+                            switch item.outcome {
+                            case .converted(let output):
                                 Text("→ \(output.lastPathComponent)").font(.system(size: Palette.TypeSize.caption))
                                     .textSelection(.enabled).help(output.path)
                                 FileSummaryLabel(url: output)
                                 HStack(spacing: 10) {
                                     Button("在访达显示") { reveal([output]) }
                                         .accessibilityIdentifier("recent.reveal.\(item.id.uuidString)")
-                                    Button("对比结果") { compare(output) }
+                                    Button("对比结果") { compare(item.source, output) }
                                         .disabled(!checked)
                                         .help("点击时重新检查文件；移回原路径后可再次打开对比")
                                         .accessibilityIdentifier("recent.compare.\(item.id.uuidString)")
@@ -121,12 +123,12 @@ private struct RecentTaskDetail: View {
                                     Text("原文件不可用，仍可定位输出").font(.system(size: Palette.TypeSize.caption))
                                         .foregroundStyle(Palette.textSecondary)
                                 }
-                            } else if let error = item.error {
+                            case .failed(let error):
                                 Text(error).font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.danger)
                                     .textSelection(.enabled)
-                            } else if item.cancelled {
+                            case .cancelled:
                                 Text("已取消，未生成输出").font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
-                            } else if item.keptOriginal {
+                            case .keptOriginal:
                                 Text("压缩未减小体积，原文件保留").font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -161,12 +163,11 @@ private struct RecentTaskDetail: View {
     }
 
     /// 使用结果快照中的原件对应关系，混合格式由公共对比入口选择图片批次或单对回退。
-    private func compare(_ output: URL) {
-        guard let pair = record.comparisons.first(where: { $0.output == output }) else { return }
-        for url in [pair.source, pair.output] {
+    private func compare(_ source: URL, _ output: URL) {
+        for url in [source, output] {
             if Self.readable(url) { available.insert(url) } else { available.remove(url) }
         }
-        guard available.contains(pair.source), available.contains(pair.output) else {
+        guard available.contains(source), available.contains(output) else {
             notice = "原文件或输出文件已移动、删除或无法读取。"
             return
         }

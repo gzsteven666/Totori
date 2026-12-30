@@ -10,9 +10,12 @@ struct JobStateBadge: View {
         case .queued: return ("等待中", "clock", Palette.textSecondary, nil)
         case .running(let value): return ("转换中", nil, Palette.textSecondary, value)
         case .finished(let item):
-            if item.ok { return ("已完成", "checkmark.circle.fill", Palette.success, nil) }
-            if item.cancelled { return ("已取消", "pause.circle", Palette.textSecondary, nil) }
-            return ("失败", "exclamationmark.circle.fill", Palette.danger, nil)
+            switch item.outcome {
+            case .converted: return ("已完成", "checkmark.circle.fill", Palette.success, nil)
+            case .keptOriginal: return ("保留原文件", "checkmark.circle.fill", Palette.textSecondary, nil)
+            case .cancelled: return ("已取消", "pause.circle", Palette.textSecondary, nil)
+            case .failed: return ("失败", "exclamationmark.circle.fill", Palette.danger, nil)
+            }
         }
     }
 

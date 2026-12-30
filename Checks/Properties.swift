@@ -347,7 +347,7 @@ enum Properties {
         let stopped = ConversionService.batch(inputs, format: format, options: .none, cancellation: token,
                                                finish: { _,_ in token.cancel() })
         let done = stopped.prefix(while: \.ok).count
-        precondition((1...8).contains(done) && stopped.count == inputs.count && stopped.dropFirst(done).allSatisfy(\.cancelled))
+        precondition((1...8).contains(done) && stopped.count == inputs.count && stopped.dropFirst(done).allSatisfy { $0.outcome == .cancelled })
         let cancel = ConversionCancellation()
         let interruptedDir = root.appendingPathComponent("组内取消")
         try fm.createDirectory(at: interruptedDir, withIntermediateDirectories: false)
@@ -357,10 +357,13 @@ enum Properties {
             })
         let leftover = try fm.contentsOfDirectory(atPath: interruptedDir.path)
         precondition(leftover.isEmpty)
-        precondition(interrupted.count == inputs.count && interrupted.allSatisfy { $0.cancelled && $0.output == nil })
+        precondition(interrupted.count == inputs.count && interrupted.allSatisfy { $0.outcome == .cancelled && $0.output == nil })
         let compressed = ConversionService.batch(inputs, format: format, options: .make(.balanced),
                                                   cancellation: ConversionCancellation(), compress: true)
-        precondition(compressed.allSatisfy { $0.keptOriginal || ($0.ok && $0.outputSummary?.isSmaller == true) })
+        precondition(compressed.allSatisfy {
+            if $0.outcome == .keptOriginal { return $0.output == nil && $0.outputSummary?.isSmaller == false }
+            return $0.ok && $0.outputSummary?.isSmaller == true
+        })
         let current = try inputs.map { try Data(contentsOf: $0) }
         precondition(current == original)
         let duplicate = root.appendingPathComponent("另一个/图组-0.png")

@@ -36,7 +36,7 @@ enum RecentTasksProbe {
             let store = RecentTasksStore()
             for index in 0..<12 {
                 store.record(RecentTaskRecord(title: "批次\(index)", origin: .mainWindow,
-                                              items: [RecentTaskItem(source: good, cancelled: true)]))
+                                              items: [.init(source: good, outcome: .cancelled, outputSummary: nil)]))
             }
             expect(store.records.count == 10 && store.records.first?.title == "批次11"
                    && store.records.last?.title == "批次2", "只保留最近10批并按结束顺序排列")
@@ -49,9 +49,9 @@ enum RecentTasksProbe {
             expect(store.records.first?.title != "空批次", "空请求不产生任务记录")
             expect(RecentTasksStore().records.isEmpty, "新会话store不读取磁盘历史")
             let retained = RecentTaskRecord(title: "压缩", origin: .compression,
-                                            items: [RecentTaskItem(source: good, keptOriginal: true)])
-            expect(retained.outputs.isEmpty && retained.failedCount == 0
-                   && retained.summary.contains("保留原文件 1"), "无收益压缩说明原件保留而非失败")
+                                            items: [.init(source: good, outcome: .keptOriginal, outputSummary: nil)])
+            expect(retained.outputs.isEmpty && retained.comparisons.isEmpty && retained.counts.failed == 0
+                   && retained.summary == "保留原文件 1 个", "无收益压缩说明原件保留而非失败")
 
             // 真实主窗口转换：同一批中一成功一失败，错误与源输出对应关系完整保留。
             let model = AppModel()
@@ -65,7 +65,7 @@ enum RecentTasksProbe {
             expect(RecentTasksStore.shared.records.count == beforeCount + 1,
                    "一次执行产生一条记录")
             expect(mixed.origin == .mainWindow && mixed.items.map(\.source) == [good, bad]
-                   && mixed.outputs.count == 1 && mixed.failedCount == 1,
+                   && mixed.outputs.count == 1 && mixed.counts.failed == 1,
                    "部分失败保留输入顺序、成功输出和失败数量")
             expect(mixed.items.last?.error?.isEmpty == false && mixed.comparisons.first?.source == good,
                    "失败原因和原件输出关系可追溯")
@@ -80,9 +80,9 @@ enum RecentTasksProbe {
             expect(wait { !model.isConverting }, "失败重试结束")
             let retry = RecentTasksStore.shared.records.first
             expect(retry?.items.count == 1 && retry?.items.first?.source == bad
-                   && retry?.outputs.count == 1 && retry?.failedCount == 0,
+                   && retry?.outputs.count == 1 && retry?.counts.failed == 0,
                    "重试另记一批且只包含本次执行的失败项")
-            expect(RecentTasksStore.shared.records.contains { $0.id == mixed.id && $0.failedCount == 1 },
+            expect(RecentTasksStore.shared.records.contains { $0.id == mixed.id && $0.counts.failed == 1 },
                    "重试成功不改写前一次失败快照")
             model.clear()
             expect(model.results.isEmpty && RecentTasksStore.shared.records.contains { $0.id == mixed.id },
@@ -95,8 +95,8 @@ enum RecentTasksProbe {
             model.convertAll(); model.cancelConversion()
             expect(wait { !model.isConverting }, "取消批次结束")
             let stopped = RecentTasksStore.shared.records.first
-            expect(stopped?.items.count == 2 && stopped?.cancelledCount == 2
-                   && stopped?.failedCount == 0 && stopped?.outputs.isEmpty == true,
+            expect(stopped?.items.count == 2 && stopped?.counts.cancelled == 2
+                   && stopped?.counts.failed == 0 && stopped?.outputs.isEmpty == true,
                    "取消批次保留全部未完成项且不误报失败或输出")
             expect(try Data(contentsOf: good) == data && Data(contentsOf: bad) == data,
                    "转换、重试和取消不改写源图片")
@@ -109,7 +109,7 @@ enum RecentTasksProbe {
             ConversionRunner.run(urls: [wheelGood, wheelBad], format: jpeg)
             expect(wait { RecentTasksStore.shared.records.first?.id != previousID }, "花瓣队列写入最近任务")
             let wheel = RecentTasksStore.shared.records.first
-            expect(wheel?.origin == .petals && wheel?.outputs.count == 1 && wheel?.failedCount == 1
+            expect(wheel?.origin == .petals && wheel?.outputs.count == 1 && wheel?.counts.failed == 1
                    && wheel?.items.map(\.source) == [wheelGood, wheelBad],
                    "花瓣成功输出与失败原因完整写入同一记录")
             for window in NSApp.windows where window.identifier?.rawValue == "totori.completion" { window.close() }
