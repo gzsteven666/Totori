@@ -180,24 +180,17 @@ extension NSColor {
 }
 
 /// 浮层通用底板：优先系统材质，降低透明度时退回实色
-struct GlassSurface: ViewModifier {
+struct GlassSurface: View {
     var cornerRadius: CGFloat = Palette.Radius.popover
     var tintOpacity: Double = 0.14
     var strokeOpacity: Double = 0.55
 
-    func body(content: Content) -> some View {
-        content.background(
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(Palette.reduceTransparency ? AnyShapeStyle(Palette.surface) : AnyShapeStyle(.ultraThinMaterial))
-                .overlay(
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .fill(Palette.brand.opacity(Palette.reduceTransparency ? 0 : tintOpacity))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(Color.white.opacity(strokeOpacity), lineWidth: 0.8)
-                )
-        )
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let opaque = Palette.reduceTransparency
+        shape.fill(opaque ? AnyShapeStyle(Palette.surface) : AnyShapeStyle(.ultraThinMaterial))
+            .overlay(shape.fill(Palette.brand.opacity(opaque ? 0 : tintOpacity)))
+            .overlay(shape.strokeBorder(Color.white.opacity(strokeOpacity), lineWidth: 0.8))
     }
 }
 
@@ -240,9 +233,7 @@ extension View {
     func glassSurface(cornerRadius: CGFloat = Palette.Radius.popover,
                       tintOpacity: Double = 0.14,
                       strokeOpacity: Double = 0.55) -> some View {
-        modifier(GlassSurface(cornerRadius: cornerRadius,
-                              tintOpacity: tintOpacity,
-                              strokeOpacity: strokeOpacity))
+        background(GlassSurface(cornerRadius: cornerRadius, tintOpacity: tintOpacity, strokeOpacity: strokeOpacity))
     }
 }
 

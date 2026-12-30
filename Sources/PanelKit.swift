@@ -214,16 +214,7 @@ struct ProgressHUDView: View {
         .padding(14)
         .frame(width: 340, height: 112, alignment: .topLeading)
         .background(
-            RoundedRectangle(cornerRadius: Palette.Radius.popover, style: .continuous)
-                .fill(Palette.reduceTransparency ? AnyShapeStyle(Palette.surface) : AnyShapeStyle(.ultraThinMaterial))
-                .overlay(
-                    RoundedRectangle(cornerRadius: Palette.Radius.popover, style: .continuous)
-                        .fill(Palette.brand.opacity(Palette.reduceTransparency ? 0 : 0.12))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: Palette.Radius.popover, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.55), lineWidth: 0.8)
-                )
+            GlassSurface(tintOpacity: 0.12)
                 // 冥滩：转换期间浮层里陆续浮现 BT 手印，压在文字下面。
                 // 必须同时看 visible：浮层平时只是隐藏，进度停在 0，只看 fraction 会让 30 帧的时间轴在后台一直跑。
                 .overlay(

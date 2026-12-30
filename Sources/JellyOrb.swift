@@ -24,7 +24,8 @@ struct JellyOrb<Content: View>: View {
     }
 
     private var orb: some View {
-        ZStack {
+        let pressed = active && !Palette.reduceMotion
+        return ZStack {
             // 1. 凝胶体：中心浅、边缘深
             Circle().fill(
                 RadialGradient(colors: [Palette.glassTop.opacity(0.30),
@@ -80,8 +81,7 @@ struct JellyOrb<Content: View>: View {
         )
         .compositingGroup()
         .shadow(color: Palette.brand.opacity(active ? 0.28 : 0.14), radius: active ? 20 : 14, y: 8)
-        // 果冻形变：平时轻微呼吸，拖入时压扁再弹回
-        .scaleEffect(x: squishX, y: squishY, anchor: .bottom)
+        .scaleEffect(x: pressed ? 1.08 : 1, y: pressed ? 0.95 : 1, anchor: .bottom)
         .brightness(active ? 0.04 : 0)
         .animation(Palette.reduceMotion ? nil : .spring(response: 0.38, dampingFraction: 0.45), value: active)
     }
@@ -92,15 +92,5 @@ struct JellyOrb<Content: View>: View {
             .fill(Palette.brand.opacity(active ? 0.22 : 0.12))
             .frame(width: diameter * 0.62, height: diameter * 0.12)
             .blur(radius: diameter * 0.08)
-    }
-
-    private var squishX: CGFloat {
-        if Palette.reduceMotion { return 1 }
-        return active ? 1.08 : 1
-    }
-
-    private var squishY: CGFloat {
-        if Palette.reduceMotion { return 1 }
-        return active ? 0.95 : 1
     }
 }

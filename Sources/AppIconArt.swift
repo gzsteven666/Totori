@@ -83,12 +83,12 @@ struct AppIconArt: View {
     private func card(_ s: CGFloat) -> some View {
         let w = 430 * s, h = 540 * s, fold = simplified ? 0 : 108 * s
         let paper = theme.isBeach ? Color(nsColor: NSColor(hex: 0xE6E2D9)) : Color.white
-        let converted = theme.isBeach ? Color(nsColor: NSColor(hex: 0xC2A066)) : color(colors.brand)
-        let outline = FoldedCard(fold: fold, radius: 40 * s)
+        let converted = color(colors.brand)
+        let outline = CardLayer.paper(fold: fold, radius: 40 * s)
         return ZStack(alignment: .topLeading) {
             outline.fill(paper)
             // 下半已经转换成主题色，上缘是一道波浪：表示“正在变”
-            ConvertedPart(level: 0.5)
+            CardLayer.converted
                 .fill(LinearGradient(colors: [converted.opacity(0.92), converted],
                                      startPoint: .top, endPoint: .bottom))
                 .clipShape(outline)
@@ -102,7 +102,7 @@ struct AppIconArt: View {
                 }
                 .padding(.leading, 60 * s).padding(.top, 92 * s)
                 // 折角
-                FoldTriangle(size: fold)
+                CardLayer.corner(fold)
                     .fill(LinearGradient(colors: [Color.black.opacity(0.10), Color.black.opacity(0.22)],
                                          startPoint: .topTrailing, endPoint: .bottomLeading))
                     .frame(width: w, height: h)
@@ -135,55 +135,39 @@ struct AppIconArt: View {
     }
 }
 
-/// 右上角折起一角的卡片轮廓
-private struct FoldedCard: Shape {
-    var fold: CGFloat
-    var radius: CGFloat
+/// 文件卡片的三层都在同一矩形内绘制。
+private enum CardLayer: Shape {
+    case paper(fold: CGFloat, radius: CGFloat)
+    case corner(CGFloat)
+    case converted
 
     func path(in rect: CGRect) -> Path {
         var path = Path()
-        path.move(to: CGPoint(x: rect.minX + radius, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.maxX - fold, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + fold))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - radius))
-        path.addQuadCurve(to: CGPoint(x: rect.maxX - radius, y: rect.maxY), control: CGPoint(x: rect.maxX, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.minX + radius, y: rect.maxY))
-        path.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.maxY - radius), control: CGPoint(x: rect.minX, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + radius))
-        path.addQuadCurve(to: CGPoint(x: rect.minX + radius, y: rect.minY), control: CGPoint(x: rect.minX, y: rect.minY))
-        path.closeSubpath()
-        return path
-    }
-}
-
-/// 折角本身的小三角
-private struct FoldTriangle: Shape {
-    var size: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.move(to: CGPoint(x: rect.maxX - size, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.maxX - size, y: rect.minY + size))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + size))
-        path.closeSubpath()
-        return path
-    }
-}
-
-/// 卡片下半已转换的部分，上缘是一道波浪
-private struct ConvertedPart: Shape {
-    var level: CGFloat
-
-    func path(in rect: CGRect) -> Path {
-        let y = rect.minY + rect.height * level
-        let amplitude = rect.height * 0.04
-        var path = Path()
-        path.move(to: CGPoint(x: rect.minX, y: y))
-        path.addCurve(to: CGPoint(x: rect.maxX, y: y),
-                      control1: CGPoint(x: rect.minX + rect.width * 0.33, y: y - amplitude * 2),
-                      control2: CGPoint(x: rect.minX + rect.width * 0.66, y: y + amplitude * 2))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        switch self {
+        case .paper(let fold, let radius):
+            path.move(to: CGPoint(x: rect.minX + radius, y: rect.minY))
+            path.addLine(to: CGPoint(x: rect.maxX - fold, y: rect.minY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + fold))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - radius))
+            path.addQuadCurve(to: CGPoint(x: rect.maxX - radius, y: rect.maxY), control: CGPoint(x: rect.maxX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.minX + radius, y: rect.maxY))
+            path.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.maxY - radius), control: CGPoint(x: rect.minX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + radius))
+            path.addQuadCurve(to: CGPoint(x: rect.minX + radius, y: rect.minY), control: CGPoint(x: rect.minX, y: rect.minY))
+        case .corner(let size):
+            path.move(to: CGPoint(x: rect.maxX - size, y: rect.minY))
+            path.addLine(to: CGPoint(x: rect.maxX - size, y: rect.minY + size))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + size))
+        case .converted:
+            let y = rect.minY + rect.height * 0.5
+            let amplitude = rect.height * 0.04
+            path.move(to: CGPoint(x: rect.minX, y: y))
+            path.addCurve(to: CGPoint(x: rect.maxX, y: y),
+                          control1: CGPoint(x: rect.minX + rect.width * 0.33, y: y - amplitude * 2),
+                          control2: CGPoint(x: rect.minX + rect.width * 0.66, y: y + amplitude * 2))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        }
         path.closeSubpath()
         return path
     }

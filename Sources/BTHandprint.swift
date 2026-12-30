@@ -1,5 +1,19 @@
 import SwiftUI
 
+/// 连接相邻顶点的中点，以顶点为控制点平滑闭合，保留原轮廓的绕行方向。
+private extension Path {
+    init(smoothing points: [CGPoint]) {
+        self.init()
+        func mid(_ a: CGPoint, _ b: CGPoint) -> CGPoint { CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2) }
+        guard let first = points.first, let last = points.last else { return }
+        move(to: mid(last, first))
+        for i in points.indices {
+            addQuadCurve(to: mid(points[i], points[(i + 1) % points.count]), control: points[i])
+        }
+        closeSubpath()
+    }
+}
+
 /// 冥滩主题的 BT 手印，手指朝上（-y）。
 ///
 /// 形状参考了游戏实机里 BT 出现时地上的手印（细长张开的手指、窄掌根、左右手交替爬行），
@@ -18,9 +32,6 @@ struct HandprintShape: Shape {
         func jitter(_ amount: CGFloat) -> CGFloat { (random.unit() - 0.5) * 2 * amount }
         let w = rect.width, h = rect.height
         func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: rect.minX + x * w, y: rect.minY + y * h) }
-        func mid(_ a: CGPoint, _ b: CGPoint) -> CGPoint { CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2) }
-
-        var hand = Path()
 
         // 掌心：指根一线宽、掌根窄，像真实手掌按下去的形状；锚点各自抖动后用曲线连成毛糙的轮廓
         let anchors: [(CGFloat, CGFloat)] = [
@@ -35,11 +46,7 @@ struct HandprintShape: Shape {
             let (nx, ny) = anchors[(index + 1) % anchors.count]
             outline.append(point((x + nx) / 2 + jitter(0.02), (y + ny) / 2 + jitter(0.015)))
         }
-        hand.move(to: mid(outline[outline.count - 1], outline[0]))
-        for i in outline.indices {
-            hand.addQuadCurve(to: mid(outline[i], outline[(i + 1) % outline.count]), control: outline[i])
-        }
-        hand.closeSubpath()
+        var hand = Path(smoothing: outline)
 
         // 手指：(根部 x, 根部 y, 长度, 根部粗细, 角度°)，从左到右是小指、无名指、中指、食指、拇指
         let fingers: [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)] = [
@@ -311,7 +318,6 @@ struct TarBlobShape: Shape {
         let rx = rect.width / 2 * 0.95, ry = bodyHeight / 2 * 0.92
         let phase = Double(random.unit()) * 6
 
-        var path = Path()
         let corners = 56
         var outline: [CGPoint] = []
         for i in 0..<corners {
@@ -321,12 +327,7 @@ struct TarBlobShape: Shape {
             outline.append(CGPoint(x: center.x + CGFloat(cos(t)) * rx * (1 + (k - 1) * 0.5),
                                    y: center.y + CGFloat(sin(t)) * ry * k))
         }
-        func mid(_ a: CGPoint, _ b: CGPoint) -> CGPoint { CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2) }
-        path.move(to: mid(outline[corners - 1], outline[0]))
-        for i in 0..<corners {
-            path.addQuadCurve(to: mid(outline[i], outline[(i + 1) % corners]), control: outline[i])
-        }
-        path.closeSubpath()
+        var path = Path(smoothing: outline)
         if outlineOnly { return path }
 
         let drips = 2 + Int(random.unit() * 3)
@@ -435,7 +436,7 @@ struct TarStirring: View {
                 }
             }
             // clipShape 比 mask 便宜（不需要额外的离屏图层）；轮廓缓存起来，不每帧重算
-            .clipShape(FixedPath(path: TarOutlineCache.outline(seed: seed, body: bodyRatio, size: size)))
+            .clipShape(TarOutlineCache.outline(seed: seed, body: bodyRatio, size: size))
         }
         .allowsHitTesting(false)
     }
@@ -499,12 +500,6 @@ struct TarStirring: View {
             }
         }
     }
-}
-
-/// 已经算好的路径，直接当形状用
-struct FixedPath: Shape {
-    var path: Path
-    func path(in rect: CGRect) -> Path { path }
 }
 
 /// 焦油花瓣主体轮廓的缓存：选中花瓣每帧都要用它裁切涟漪和气泡，轮廓本身不会变
