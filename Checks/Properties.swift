@@ -367,6 +367,18 @@ enum Properties {
         })
         let current = try inputs.map { try Data(contentsOf: $0) }
         precondition(current == original)
+        // 独占的图片暂存文件和需要临时输入链接的无后缀图片都应完整清理。
+        let broken = root.appendingPathComponent("损坏.png")
+        try Data("broken".utf8).write(to: broken, options: .withoutOverwriting)
+        let noExtension = root.appendingPathComponent("原图")
+        try fm.copyItem(at: inputs[0], to: noExtension)
+        let mixed = ConversionService.batch([broken, noExtension, inputs[1]], format: format,
+                                             options: .none, cancellation: ConversionCancellation(),
+                                             directory: { _ in interruptedDir })
+        precondition(mixed[0].error != nil && mixed.compactMap(\.output).count == 2)
+        let saved = try mixed.compactMap(\.output).map { try Data(contentsOf: $0) }
+        let names = try fm.contentsOfDirectory(atPath: interruptedDir.path).sorted()
+        precondition(saved == Array(reference.prefix(2)) && names == ["原图.\(ext)", "图组-1.\(ext)"].sorted())
         let duplicate = root.appendingPathComponent("另一个/图组-0.png")
         try fm.createDirectory(at: duplicate.deletingLastPathComponent(), withIntermediateDirectories: true)
         try fm.copyItem(at: inputs[1], to: duplicate)

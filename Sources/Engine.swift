@@ -1,5 +1,5 @@
-import Foundation
 import Darwin
+import Foundation
 
 // MARK: - 转换引擎
 
@@ -26,16 +26,21 @@ enum Engine {
         } else {
             base = source.deletingPathExtension().lastPathComponent
         }
-        let staging = directory.appendingPathComponent(".totori-output-\(UUID())", isDirectory: true)
-        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: staging) }
-        let pending = staging.appendingPathComponent(ext.isEmpty ? base : "\(base).\(ext)")
+        let filename = ext.isEmpty ? base : "\(base).\(ext)"
+        let needsLink = kind != .archive && kind != .unknown && source.pathExtension.lowercased() != detected
+        let image = kind == .image && !needsLink ? reserveImage(in: directory, ext: ext) : nil
+        let staging = image ?? directory.appendingPathComponent(".totori-output-\(UUID())", isDirectory: true)
+        if image == nil { try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true) }
+        let pending = image ?? staging.appendingPathComponent(filename)
+        var published = false
+        defer {
+            if image == nil { try? FileManager.default.removeItem(at: staging) }
+            else if !published { _ = unlink(pending.path) }
+        }
 
-        // 没有扩展名（或扩展名不认识）的文件按文件头识别过类型；LibreOffice 等引擎仍要靠扩展名判断，
-        // 所以在暂存目录里放一个带正确扩展名的符号链接当输入。输出名仍沿用原文件名。
+        // 嗅探出的格式仍用独立目录中的带扩展名链接，输出保留原名。
         var input = source
-        if kind != .archive, kind != .unknown,
-           source.pathExtension.lowercased() != detected {
+        if needsLink {
             let link = staging.appendingPathComponent("input-\(UUID().uuidString).\(detected)")
             if (try? FileManager.default.createSymbolicLink(at: link, withDestinationURL: source)) != nil {
                 input = link
@@ -89,9 +94,22 @@ enum Engine {
             }
             try cancellation?.check()
             // 发布后即为完成的文件；后到的取消保留这一结果，在下个文件前停止。
-            let preferred = directory.appendingPathComponent(produced.lastPathComponent, isDirectory: produced.hasDirectoryPath)
-            return try publish(produced, as: preferred)
+            let name = image == nil ? produced.lastPathComponent : filename
+            let preferred = directory.appendingPathComponent(name, isDirectory: produced.hasDirectoryPath)
+            let result = try publish(produced, as: preferred)
+            published = true
+            return result
         }
+    }
+
+    /// ImageIO 单文件输出只需独占一个临时文件。目录尚不存在或无法占用时沿用原暂存流程。
+    private static func reserveImage(in directory: URL, ext: String) -> URL? {
+        guard ["jpg", "jpeg", "png", "bmp", "tiff", "heic"].contains(ext) else { return nil }
+        let file = directory.appendingPathComponent(".totori-output-\(UUID()).\(ext)", isDirectory: false)
+        let fd = open(file.path, O_WRONLY | O_CREAT | O_EXCL, mode_t(0o666))
+        guard fd >= 0 else { return nil }
+        close(fd)
+        return file
     }
 
     private static let fallbackLock = NSLock()
