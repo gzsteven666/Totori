@@ -65,14 +65,23 @@ open "Totori.app"               # 启动（菜单栏出现图标，同时打开�
 
 | 输入 | 可输出 | 实现 |
 | --- | --- | --- |
-| png / jpg / heic / tiff / bmp / gif / webp / avif | png / jpg / heic / tiff / webp / pdf | ImageIO（`CGImageDestination`），AVIF / BMP / GIF / JP2 同走这条管线，因此都遵守“清除元数据”和缩边选项并校正 EXIF 方向（GIF 保留多帧）；WebP 使用 `cwebp`（先把方向转进像素），按档位设置质量，保留原像素尺寸。清除元数据重绘时沿用原图的 RGB 色彩空间（如 Display P3），源图超过 8 位时用 16 位画布，不会被压成 8-bit |
+| png / jpg / heic / tiff / bmp / gif / webp / avif | png / jpg / heic / tiff / webp / pdf | ImageIO（`CGImageDestination`），AVIF / BMP / GIF / JP2 同走这条管线，因此都遵守“清除元数据”和缩边选项并校正 EXIF 方向（GIF 保留多帧）；WebP 使用 `cwebp`，按档位设置质量和尺寸。满足条件的 PNG 直接读取，普通 sRGB JPEG 通过管道传输像素，需转正、缩边或处理特殊色域时保留中间 PNG 路径。清除元数据重绘时沿用原图的 RGB 色彩空间（如 Display P3），源图超过 8 位时用 16 位画布，不会被压成 8-bit |
 | doc / docx / rtf / html / txt / md / odt / pages / epub 等 | pdf / html / txt / rtf / docx / odt | LibreOffice headless 优先（`soffice --convert-to`），失败退 `cupsfilter`（PDF）或 `textutil`。演示文稿、电子表格和 PDF 只提供 PDF / HTML 输出（其余格式 LibreOffice 与 `textutil` 均无法产出）；csv / tsv 不提供 EPUB / Markdown。多文件取共同支持的格式 |
-| mp4 / mov / mkv / webm / avi / mp3 / flac / wav / m4a / ogg 等 | mp4 / mov / webm / gif / mp3 / m4a / wav | `ffmpeg`：未指定质量档时，兼容的 MP4 / MOV / M4V / MKV 跨容器转换优先复制音视频流，需要重编码的 MKV 可保留兼容的音轨，长片符合条件时尝试硬件解码（见[验证记录](docs/PROPERTIES.zh.md)）。其他 MP4 / MOV 默认走 `h264_videotoolbox`（硬编）、WebM 走 `libvpx-vp9`+`libopus`、音频 `libmp3lame`/`aac`/`pcm_s16le`，进度用 `-progress pipe:1` 实时解析。MP4 / MOV / MKV / WebM 保留全部音轨（AVI / WMV 取第一条），字幕轨：MKV 原样复制（mov_text 转 SRT），MP4 / MOV 转 mov_text，WebM 转 WebVTT，图片字幕（PGS、DVD）只在 MKV 保留，AVI / WMV 不保留；多轨目标需要 ffprobe，无法保留全部字幕或输出轨道数不匹配时报告失败；未选质量档位且需重编码时 MP4 / MOV 码率按分辨率与帧率估算（1080p30 约 6 Mbps，先按源码率封顶，再限制在 0.5–50 Mbps）；连续 120 秒输出时间没有推进才判定卡死并中止，总时长不设上限；纯音频文件不提供视频与 GIF 输出 |
+| mp4 / mov / mkv / webm / avi / wmv / mp3 / flac / wav / m4a / ogg 等 | mp4 / mov / mkv / webm / avi / wmv / gif / mp3 / m4a / wav 等 | 由 `ffmpeg` 写入，使用 `ffprobe` 核对视频、音轨数、已知声道数及内嵌字幕数量。连续 120 秒输出时间没有推进才中止。纯音频输入不提供视频与 GIF 输出。 |
 | zip / tar / gz 等 | zip | `ditto -c -k --keepParent` 外层打包，原扩展名保留为 `.tar.zip` 等 |
 
-长片需要重新编码到 MKV 时，逐行扫描的 8 位 HEVC（yuv420p，至少 60 秒）会尝试硬件解码，再用原参数编码 H.264。默认档 MP4、MOV、M4V、MKV 输入转 MP4、MOV、HEVC 或 MKV 时，若所有音轨都是 AAC，可保留原音轨。详见[长片校验和测速](docs/PROPERTIES.zh.md)。
+### 视频、音轨与字幕
 
-**已知行为**：同名文件自动加序号（`文件名 2.png`），不会覆盖；符合条件的静态图片每组最多并行处理 8 张（单张上限 1200 万像素，组内合计最多 4800 万像素），其他任务按队列执行，主窗口显示整体进度。
+视频输出选用第一条非封面视频轨。MP4、MOV、MKV、WebM、AVI 和 WMV 映射全部音轨。未选质量档时，兼容的跨容器转换可直接复制音视频。需要重编码画面时，MP4、MOV、HEVC 和 MKV 对符合条件的音轨逐条判断能否复制。ProRes 使用 PCM，WebM 使用 Opus。AVI 和 WMV 的环绕声改用 PCM 以保留声道，体积可能增大。
+
+- MKV 优先复制字幕，mov_text 和纯文本字幕转为 SRT。MP4、MOV 使用 mov_text，WebM 使用 WebVTT。目标容器无法保留全部内嵌字幕时，转换会提示改用 MKV。
+- AVI 和 WMV 将内嵌字幕另存到视频旁边。单条字幕沿用视频名，例如 `旅行.avi` 和 `旅行.srt`。多条字幕按源顺序编号，例如 `旅行.1.eng.srt` 和 `旅行.2.jpn.ass`。SRT、ASS、WebVTT 和 PGS 分别保存为 `.srt`、`.ass`、`.vtt` 和 `.sup`。mov_text 及纯文本转 SRT，其他字幕尝试以单轨 `.mks` 保存。编码失败或字幕文件为空时不发布视频。不同播放器对外挂格式的支持有差异。
+- 若视频或某条预定的字幕路径已占用，整组共用新编号，例如 `旅行 2.avi` 和 `旅行 2.srt`。只处理视频内部的字幕轨，不扫描旁边已有的字幕文件。
+- 长片硬件解码、变帧率和画质的适用条件见[实测与验证记录](docs/PROPERTIES.zh.md)。
+
+### 批量转换
+
+符合条件的静态图片或纯音频每组最多 8 项，当可用处理器较少时调低并发。图片每张上限 1200 万像素，每组总计最多 4800 万像素，WebP 每组最多 2400 万像素。超过预算会缩小组宽或逐个转换。目标同名时自动加序号，主窗口显示整体进度。
 
 没有扩展名或扩展名不认识的文件按文件头识别类型（图片、音视频、PDF、RTF、压缩包等常见格式），输出名沿用原文件名。
 
@@ -82,7 +91,7 @@ open "Totori.app"               # 启动（菜单栏出现图标，同时打开�
 
 ## 自检覆盖
 
-`--selftest` 生成合成样本，文档类需要 LibreOffice。检查范围包括图片、文档和音视频转换，同名避让、标注、修剪、压缩、二维码、PDF 合并与拆页、竖图转 WebP / AVIF / JP2 的方向、Display P3 色域保留、多音轨保留、视频码率估算、输出格式过滤、子进程输出完整性、空闲超时、文档引擎配置损坏恢复等。实际用例数量取决于本机可用的编码器和工具。
+`--selftest` 生成合成样本，文档类需要 LibreOffice。检查范围包括图片、文档和音视频转换，同名避让、标注、修剪、压缩、二维码、PDF 合并与拆页、竖图转 WebP / AVIF / JP2 的方向、Display P3 色域保留、多音轨保留、同名外挂字幕、视频码率估算、输出格式过滤、子进程输出完整性、空闲超时、文档引擎配置损坏恢复等。实际用例数量取决于本机可用的编码器和工具。
 
 新增 `--probe-favorites`（常用顺序、呼出快照、更多分流）及 `--probe-shelf-enhancements`（浮窗反馈、紧凑模式与拖动状态）。
 
@@ -112,15 +121,18 @@ Sources/
   App.swift        菜单栏入口（MenuBarExtra + WindowGroup）+ 权限引导
   FanUI.swift      格式花瓣扇形（几何 + 命中测试）
   FanPanel.swift   浮动面板、拖放接收、⌘/⇧ 监听与轮询判定
-  FanDebug.swift   --show-fan 几何自检
+  FanModel.swift   花瓣内容、手势和目标选择
+  ThemePaw.swift   主题爪子与抓取姿态
+  BTHandprint.swift 冥滩手印、湿痕与动画
   CropEditor.swift 交互式裁剪窗口
   ConversionPlan.swift 主窗口、花瓣菜单和压缩共用转换计划与批量执行
   CompletionPanel.swift 操作结果与输出定位
-  BrandControls.swift 森林主题控件
+  BrandControls.swift 主题控件
   Tools.swift      文件工具、文件动作、转换执行
   UI.swift         主界面、拖放、任务队列
   Formats.swift    格式目录与类型判定
-  Engine.swift     转换后端（ImageIO / LibreOffice / ffmpeg / cwebp / ditto）
+  Engine.swift     暂存、冲突避让、输出发布与后端分派
+  EngineMedia.swift 音视频轨道校验、编码、字幕和时间戳处理
   SelfTest.swift   无界面自检
   main.swift       CLI 入口与 --selftest 分发
 Resources/Info.plist

@@ -17,3 +17,12 @@
 ## Gotchas
 
 脚本测量主窗口模型到文件写出，不包含列表绘制。花瓣触发和主窗口重试须分别核对。
+
+## 批量计时和内容核对
+
+```sh
+python3 scripts/bench-long.py "$before" "$after" --icons --webp --rounds 5
+python3 scripts/bench-long.py "$before" "$after" --audio-only --rounds 5
+```
+
+用两个带检查入口的 Release 构建。脚本交替运行，核对输出文件名、数量及每个文件的内容。WAV 与 FLAC 互转还要把整组解码后对照 PCM。不要把主窗口模型计时称为绘制耗时。两版都支持时可设置 `TOTORI_BENCH_WINDOW=1` 纳入隐藏窗口布局，单独汇报。

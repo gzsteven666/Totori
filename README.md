@@ -58,9 +58,11 @@ Totori 使用本地签名，**尚未经过 Apple Developer ID 签名及公证**�
 
 - 修复竖拍照片转 WebP / AVIF / JP2 后方向错误；AVIF / BMP / GIF / JP2 改走 ImageIO，遵守“清除元数据”和缩边选项，JP2 在新系统上可正常写出。
 - 清除元数据时保留原图色彩空间（如 Display P3）。
-- 视频转换不再有固定 5 分钟上限：连续 120 秒输出时间没有推进才判定卡死；MP4 / MOV / MKV / WebM 保留全部音轨；未选质量档位时码率按分辨率与帧率估算。
-- 无扩展名或扩展名不认识的文件按文件头识别类型；清元数据保留 16 位位深；兼容视频换容器时可直接复制音视频流。MKV / MP4 / MOV / WebM 输出需 ffprobe，无法保留全部字幕轨时会报告失败。
-- 图片、音视频、文档分别使用独立的转换队列，长视频不再阻塞图片转换。
+- MP4、MOV、MKV、WebM、AVI 和 WMV 转换时映射所有音轨，核对输出轨数与已知声道数。AVI 和 WMV 将环绕声保存为 PCM，文件会增大。视频检查需要 ffprobe。
+- MP4、MOV、MKV 和 WebM 将字幕写入视频。无法保留全部字幕时提示改用 MKV。AVI、WMV 在视频旁生成同名字幕。多条字幕加序号和可用的语言代码，如 `旅行.1.eng.srt`。同名冲突时视频与字幕一起改名，原文件保留。
+- 兼容的音轨可在画面重编码时逐条复制。MKV 按源时间戳处理变帧率素材。转码连续 120 秒没有进展才判定卡住，总时长没有固定上限。
+- 图片、音视频和文档分别排队。独立的静态图片及纯音频支持批内并发。无扩展名或扩展名不认识的文件按文件头识别类型。清元数据保留 16 位位深。
+- 五套主题可在设置中切换。冥滩使用随拖入动作变化的黑色湿手印，其他主题使用伸爪和抓取两种姿态。
 - 名字统一：可执行文件改为 `Totori`，bundle id 改为 `com.local.totori`，偏好键前缀改为 `totori.`，日志为 `~/Library/Logs/Totori.log`（超过 1 MB 自动转存为 `.1`）。首次启动会把旧版本的设置复制过来；因为 bundle id 变了，系统会重新询问“读取访达选中项”的自动化授权。
 - 子进程输出读到 EOF，不再丢尾部输出或多字节字符。
 - 文档引擎复用专用配置目录（`~/Library/Application Support/Totori/lo-profile`），10 个 docx 转 PDF 从 22.0 秒降到 11.9 秒（Apple M5，3 轮）。
@@ -92,7 +94,7 @@ work/dmg-venv/bin/python scripts/build-dmg.py --app /path/to/Totori.app --output
 
 ## 验证
 
-[本次分发验收记录](docs/RELEASE_CHECKS.md)
+[文件转换实测、属性检查与证明范围](docs/PROPERTIES.zh.md) · [分发验收记录](docs/RELEASE_CHECKS.md)
 
 运行安装包内的自检：
 
