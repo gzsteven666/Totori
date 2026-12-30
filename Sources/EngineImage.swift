@@ -7,6 +7,14 @@ import UniformTypeIdentifiers
 extension Engine {
     // MARK: 图片
 
+    static func imagePixelSize(_ url: URL) -> CGSize? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int,
+              let height = props[kCGImagePropertyPixelHeight] as? Int else { return nil }
+        return CGSize(width: width, height: height)
+    }
+
     /// 单张位图写出。编辑器保留系统默认质量，页面和封面沿用各自的 JPEG 参数。
     static func writeBitmap(_ image: CGImage, to url: URL, jpegQuality: Double? = nil) throws {
         let type = FormatCatalog.imageIdentifier(url.pathExtension.lowercased()) ?? UTType.png.identifier

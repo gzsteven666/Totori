@@ -15,6 +15,13 @@ enum Engine {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         }
         deinit { try? FileManager.default.removeItem(at: root) }
+
+        func finish(_ result: URL, named name: String? = nil) throws -> URL {
+            try ConversionCancellation.current?.check()
+            let preferred = directory.appendingPathComponent(name ?? result.lastPathComponent,
+                                                             isDirectory: result.hasDirectoryPath)
+            return try Engine.publish(result, as: preferred)
+        }
     }
 
     /// 执行一次转换，返回输出文件 URL。
@@ -41,7 +48,6 @@ enum Engine {
         }
         let shared = kind == .image && images?.directory == directory ? images : nil
         let workspace = try shared ?? Workspace(directory)
-        defer { withExtendedLifetime(workspace) {} }
         let staging = workspace.root
         let filename = ext.isEmpty ? base : "\(base).\(ext)"
         let pending = staging.appendingPathComponent(shared == nil ? filename : "\(UUID()).\(ext)", isDirectory: false)
@@ -102,15 +108,44 @@ enum Engine {
             case .unknown:
                 throw ConversionError.unsupported("无法识别的文件类型：\(source.pathExtension)")
             }
-            try cancellation?.check()
             // 发布后即为完成的文件；后到的取消保留这一结果，在下个文件前停止。
-            let name = shared == nil ? produced.lastPathComponent : filename
-            let preferred = directory.appendingPathComponent(name, isDirectory: produced.hasDirectoryPath)
-            return try publish(produced, as: preferred)
+            return try workspace.finish(produced, named: shared == nil ? nil : filename)
         }
     }
 
+    /// 编辑和文件工具与批量转换一样，在输出通过校验后才分配名字。
+    static func export(_ source: URL, suffix: String, ext: String? = nil, write: (URL) throws -> Void) throws -> URL {
+        let workspace = try Workspace(source.deletingLastPathComponent())
+        let ending = ext ?? source.pathExtension
+        let name = source.deletingPathExtension().lastPathComponent + suffix + (ending.isEmpty ? "" : ".\(ending)")
+        let pending = workspace.root.appendingPathComponent(name)
+        try write(pending)
+        return try workspace.finish(pending)
+    }
+
     private static let fallbackLock = NSLock()
+
+    /// fileExists 会跟随链接，断开的链接仍然占名。
+    private static func occupied(_ url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == 0
+    }
+
+    static func available(_ preferred: URL) -> URL {
+        occupied(preferred) ? numbered(preferred, folder: false) { !occupied($0) } : preferred
+    }
+
+    private static func numbered(_ preferred: URL, folder: Bool, accept: (URL) throws -> Bool) rethrows -> URL {
+        let base = (folder ? preferred : preferred.deletingPathExtension()).lastPathComponent
+        let ext = folder || preferred.pathExtension.isEmpty ? "" : "." + preferred.pathExtension
+        let directory = preferred.deletingLastPathComponent()
+        var index = 2
+        while true {
+            let child = directory.appendingPathComponent("\(base) \(index)\(ext)", isDirectory: folder)
+            if try accept(child) { return child }
+            index += 1
+        }
+    }
 
     /// 暂存目录在目标卷上。先原子移入，只有重名时才查询文件类型并计算编号。
     static func publish(_ pending: URL, as preferred: URL) throws -> URL {
@@ -120,10 +155,10 @@ enum Engine {
             let code = errno
             switch code {
             case EEXIST, EISDIR, ENOTEMPTY: return false
-            case ENOTDIR where OutputNaming.occupied(target): return false
+            case ENOTDIR where occupied(target): return false
             case ENOTSUP, EOPNOTSUPP:
                 return try fallbackLock.withLock {
-                    guard !OutputNaming.occupied(target) else { return false }
+                    guard !occupied(target) else { return false }
                     try FileManager.default.moveItem(at: pending, to: target)
                     return true
                 }
@@ -133,9 +168,7 @@ enum Engine {
         }
         if try move(to: preferred) { return preferred }
         let folder = try pending.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
-        let stem = folder ? preferred : preferred.deletingPathExtension()
-        return try OutputNaming.first(in: preferred.deletingLastPathComponent(), base: stem.lastPathComponent,
-                                      ext: folder ? nil : preferred.pathExtension, startingAt: 2, accept: move)
+        return try numbered(preferred, folder: folder, accept: move)
     }
 
     // MARK: 压缩包

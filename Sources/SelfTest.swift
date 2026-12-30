@@ -602,14 +602,14 @@ final class SelfTest {
                 && Self.makeTextPDF(at: single, pages: ["Only page"]), "生成 PDF 样本失败")
             let folder = try convert(multi, "png", in: dir)
             let pages = try fm.contentsOfDirectory(atPath: folder.path).sorted()
-            let firstSize = pages.first.flatMap { Self.imagePixelSize(folder.appendingPathComponent($0)) }
+            let firstSize = pages.first.flatMap { Engine.imagePixelSize(folder.appendingPathComponent($0)) }
             let folderOK = folder.lastPathComponent == "三页 - PNG 页面"
                 && pages == ["三页-1.png", "三页-2.png", "三页-3.png"]
                 && firstSize == CGSize(width: 1190, height: 1684)
             let again = try convert(multi, "png", in: dir)
             let againOK = again.lastPathComponent == "三页 - PNG 页面 2"
             let one = try convert(single, "jpg", in: dir)
-            let oneOK = one.lastPathComponent == "单页 v1.2.jpg" && Self.imagePixelSize(one) != nil
+            let oneOK = one.lastPathComponent == "单页 v1.2.jpg" && Engine.imagePixelSize(one) != nil
             let content = try String(contentsOf: convert(multi, "txt", in: dir), encoding: .utf8)
             let textOK = content.contains("第二页 Beta") && content.contains("Gamma")
             try require(folderOK && againOK && oneOK && textOK,
@@ -668,10 +668,10 @@ final class SelfTest {
                 ("GIF→MP4 偶数宽高", codec(gif) == "h264,160,98"),
                 ("HEVC 写成 .mp4", hevc.pathExtension == "mp4" && codec(hevc).hasPrefix("hevc,")),
                 ("ProRes 写成 .mov", prores.pathExtension == "mov" && codec(prores).hasPrefix("prores,")),
-                ("视频封面 PNG", Self.imagePixelSize(output("mp4", "png")) == CGSize(width: 320, height: 240)),
+                ("视频封面 PNG", Engine.imagePixelSize(output("mp4", "png")) == CGSize(width: 320, height: 240)),
                 ("ICO 含 6 个尺寸", count(output("png", "ico")) == 6),
                 ("ICNS 含多个尺寸", count(output("png", "icns")) >= 5),
-                ("SVG→PNG 2 倍且透明", Self.imagePixelSize(output("svg", "png")) == CGSize(width: 320, height: 200)),
+                ("SVG→PNG 2 倍且透明", Engine.imagePixelSize(output("svg", "png")) == CGSize(width: 320, height: 200)),
             ]
             if fixtures["7z"] != nil && fixtures["gz"] != nil {
                 let folder = try output("7z", "extract")
@@ -765,13 +765,5 @@ final class SelfTest {
         }
         context.closePDF()
         return FileManager.default.fileExists(atPath: url.path)
-    }
-
-    static func imagePixelSize(_ url: URL) -> CGSize? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = props[kCGImagePropertyPixelWidth] as? Int,
-              let height = props[kCGImagePropertyPixelHeight] as? Int else { return nil }
-        return CGSize(width: width, height: height)
     }
 }

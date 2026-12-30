@@ -12,7 +12,6 @@ enum TrimExport {
         guard let ffmpeg = Shell.which("ffmpeg") else { throw ConversionError.toolMissing("需要 ffmpeg") }
 
         let ext = url.pathExtension.lowercased()
-        let destination = OutputNaming.path(for: url, suffix: "-截取")
 
         let input = ["-i", url.path]
         let seek = ["-ss", String(format: "%.3f", start)]
@@ -34,22 +33,22 @@ enum TrimExport {
                               : Engine.videoArguments(for: ext, trimming: true)
         let failure = "导出失败：\(ext.uppercased()) 容器无法用当前编码器写出"
 
-        func encode(_ source: [String]) throws -> Double {
-            let result = try Engine.encode(ffmpeg, ["-nostdin", "-y"] + source + output,
-                                           to: destination, duration: wanted)
-            guard result.status == 0 else {
-                let reason = result.stderr.isEmpty ? "ffmpeg 退出码 \(result.status)" : String(result.stderr.suffix(240))
-                throw ConversionError.failed("\(failure)（\(reason)）")
+        return try Engine.export(url, suffix: "-截取") { destination in
+            func encode(_ source: [String]) throws -> Double {
+                let result = try Engine.encode(ffmpeg, ["-nostdin", "-y"] + source + output,
+                                               to: destination, duration: wanted)
+                guard result.status == 0 else {
+                    let reason = result.stderr.isEmpty ? "ffmpeg 退出码 \(result.status)" : String(result.stderr.suffix(240))
+                    throw ConversionError.failed("\(failure)（\(reason)）")
+                }
+                guard let info else { return duration(destination) }
+                let saved = try Engine.probeMedia(destination, timeout: 30)
+                guard info.matchesTracks(saved, copied: Engine.CopyPlan()) else {
+                    throw ConversionError.failed("修剪后轨道不完整，已停止导出")
+                }
+                return saved.duration
             }
-            guard let info else { return duration(destination) }
-            let saved = try Engine.probeMedia(destination, timeout: 30)
-            guard info.matchesTracks(saved, copied: Engine.CopyPlan()) else {
-                throw ConversionError.failed("修剪后轨道不完整，已停止导出")
-            }
-            return saved.duration
-        }
 
-        do {
             var actual = try encode(seek + input)
             // 长 GOP 的输入定位有偏差时，用输出定位重试一次。
             if abs(actual - wanted) > 0.12 {
@@ -63,10 +62,6 @@ enum TrimExport {
             guard abs(actual - wanted) <= 0.25 else {
                 throw ConversionError.failed(String(format: "修剪精度不足：请求 %.2fs，实际 %.2fs", wanted, actual))
             }
-            return destination
-        } catch let error as ConversionError {
-            try? FileManager.default.removeItem(at: destination)
-            throw error
         }
     }
 

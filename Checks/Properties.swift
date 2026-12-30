@@ -142,8 +142,8 @@ enum Properties {
             redaction.rects = [crop.selection]
             let cropped = try crop.performCrop()
             let masked = try redaction.render()
-            precondition(SelfTest.imagePixelSize(cropped) == CGSize(width: 50, height: 30))
-            precondition(SelfTest.imagePixelSize(masked) == CGSize(width: 100, height: 60))
+            precondition(Engine.imagePixelSize(cropped) == CGSize(width: 50, height: 30))
+            precondition(Engine.imagePixelSize(masked) == CGSize(width: 100, height: 60))
             let bitmap = NSBitmapImageRep(data: try Data(contentsOf: masked))!
             precondition(bitmap.colorAt(x: 50, y: 30)!.brightnessComponent < 0.1)
             precondition(bitmap.colorAt(x: 5, y: 5)!.brightnessComponent > 0.9)
@@ -464,7 +464,7 @@ enum Properties {
                     let base = source.deletingPathExtension().lastPathComponent
                     let expected = count == 1 ? base : base + "-" + suffix
                     precondition(url.lastPathComponent == expected + "." + ext)
-                    precondition(SelfTest.imagePixelSize(url) == CGSize(width:1190, height:1684))
+                    precondition(Engine.imagePixelSize(url) == CGSize(width:1190, height:1684))
                 }
                 let cancel = ConversionCancellation()
                 let before = try fm.contentsOfDirectory(atPath: root.path).sorted()
@@ -689,7 +689,7 @@ enum Properties {
                 if folder { try fm.createDirectory(at: file, withIntermediateDirectories: false) }
                 else { try Data([UInt8(n)]).write(to: file, options: .withoutOverwriting) }
                 if !suffix.isEmpty {
-                    let tool = OutputNaming.path(for: preferred, suffix: "")
+                    let tool = Engine.available(preferred)
                     precondition(tool.lastPathComponent == expected)
                 }
                 let target = try Engine.publish(file, as: preferred)

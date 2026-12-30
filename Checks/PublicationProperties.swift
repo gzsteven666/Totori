@@ -41,7 +41,7 @@ enum PublicationProperties {
         let saved = try Data(contentsOf: target)
         let destination = try fm.destinationOfSymbolicLink(atPath: link.path)
         precondition(saved == sentinel && destination == "missing" && !fm.fileExists(atPath: link.path))
-        precondition(OutputNaming.path(for: target, suffix: "").lastPathComponent == "图集.v2 35.png")
+        precondition(Engine.available(target).lastPathComponent == "图集.v2 35.png")
 
         // 文件、文件夹互相占位时保留原件，目录名里的点不参与拆分。
         let folder = dir.appendingPathComponent("待发布目录", isDirectory: true)
@@ -55,6 +55,30 @@ enum PublicationProperties {
         let next = try Engine.publish(file, as: reserved)
         let keptDirectory = try reserved.resourceValues(forKeys: [.isDirectoryKey]).isDirectory
         precondition(next.lastPathComponent == "目录 2.png" && keptDirectory == true)
-        print("PASS 32 concurrent publications, file identity and dangling link")
+        // 模拟其他进程在工具导出期间创建同名文件。不能覆盖，也不能把失败的半成品留给用户。
+        let first = dir.appendingPathComponent("图集.v2-编辑.png")
+        let edited = try Engine.export(target, suffix: "-编辑") { pending in
+            try sentinel.write(to: first, options: .withoutOverwriting)
+            try Data([42]).write(to: pending, options: .withoutOverwriting)
+        }
+        let kept = try Data(contentsOf: first), changed = try Data(contentsOf: edited)
+        precondition(edited.lastPathComponent == "图集.v2-编辑 2.png" && kept == sentinel && changed == Data([42]))
+        let initial = try fm.contentsOfDirectory(atPath: dir.path).sorted()
+        for cancel in [false, true] {
+            let token = ConversionCancellation()
+            do {
+                _ = try ConversionCancellation.withCurrent(token) {
+                    try Engine.export(target, suffix: "-失败") { pending in
+                        try sentinel.write(to: pending, options: .withoutOverwriting)
+                        if cancel { token.cancel() } else { throw CocoaError(.fileWriteUnknown) }
+                    }
+                }
+                preconditionFailure("错误结果被发布")
+            } catch is CancellationError { precondition(cancel) }
+            catch let error as CocoaError { precondition(!cancel && error.code == .fileWriteUnknown) }
+            let remaining = try fm.contentsOfDirectory(atPath: dir.path).sorted()
+            precondition(remaining == initial)
+        }
+        print("PASS 32 concurrent publications, file identity, links, failed writes and cancellation")
     }
 }

@@ -30,9 +30,7 @@ class ImageEdit {
             throw ConversionError.failed("无法解码图片")
         }
         let result = try edit(bitmap)
-        let destination = OutputNaming.path(for: url, suffix: suffix)
-        try Engine.writeBitmap(result, to: destination)
-        return destination
+        return try Engine.export(url, suffix: suffix) { try Engine.writeBitmap(result, to: $0) }
     }
 }
 

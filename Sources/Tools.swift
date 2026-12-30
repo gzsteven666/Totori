@@ -1,38 +1,5 @@
 import AppKit
 import PDFKit
-import Darwin
-
-// MARK: - 通用：输出路径
-
-enum OutputNaming {
-    static func path(for source: URL, suffix: String, ext: String? = nil) -> URL {
-        let directory = source.deletingLastPathComponent()
-        let base = source.deletingPathExtension().lastPathComponent
-        return available(in: directory, base: base + suffix, ext: ext ?? source.pathExtension)
-    }
-
-    /// 断开的符号链接仍占用名字。fileExists 会跟随链接，误报可用。
-    static func occupied(_ url: URL) -> Bool {
-        var info = stat()
-        return lstat(url.path, &info) == 0
-    }
-
-    static func available(in directory: URL, base: String, ext: String?) -> URL {
-        first(in: directory, base: base, ext: ext, startingAt: 1) { !occupied($0) }
-    }
-
-    static func first(in directory: URL, base: String, ext: String?, startingAt start: Int,
-                      accept: (URL) throws -> Bool) rethrows -> URL {
-        let ending = ext.flatMap { $0.isEmpty ? nil : ".\($0)" } ?? ""
-        var index = start
-        while true {
-            let name = index == 1 ? base + ending : "\(base) \(index)\(ending)"
-            let candidate = directory.appendingPathComponent(name, isDirectory: false)
-            if try accept(candidate) { return candidate }
-            index += 1
-        }
-    }
-}
 
 /// 统一的收尾提示
 @MainActor
@@ -152,11 +119,9 @@ extension ToolRunner {
         guard merged.pageCount > 0 else {
             throw ConversionError.failed("没有可合并的页面")
         }
-        let destination = OutputNaming.path(for: first, suffix: "-合并", ext: "pdf")
-        guard merged.write(to: destination) else {
-            throw ConversionError.failed("写出失败")
+        return try Engine.export(first, suffix: "-合并", ext: "pdf") {
+            guard merged.write(to: $0) else { throw ConversionError.failed("写出失败") }
         }
-        return destination
     }
 
     /// 拆分 PDF：一页一个文件，放进同名文件夹
@@ -166,20 +131,21 @@ extension ToolRunner {
             throw ConversionError.failed("打不开 \(url.lastPathComponent)")
         }
         let base = url.deletingPathExtension().lastPathComponent
-        let parent = url.deletingLastPathComponent()
-        let folder = OutputNaming.available(in: parent, base: base + "-拆页", ext: nil)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        var outputs: [URL] = []
-        for index in 0..<doc.pageCount {
-            guard let page = doc.page(at: index) else { continue }
-            let single = PDFDocument()
-            single.insert(page, at: 0)
-            let name = String(format: "%@-%03d.pdf", base, index + 1)
-            let output = folder.appendingPathComponent(name)
-            guard single.write(to: output) else { throw ConversionError.failed("写出失败：\(name)") }
-            outputs.append(output)
+        var names = [String]()
+        let folder = try Engine.export(url, suffix: "-拆页", ext: "") { dir in
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            for index in 0..<doc.pageCount {
+                guard let page = doc.page(at: index) else { continue }
+                let single = PDFDocument()
+                single.insert(page, at: 0)
+                let name = String(format: "%@-%03d.pdf", base, index + 1)
+                guard single.write(to: dir.appendingPathComponent(name)) else {
+                    throw ConversionError.failed("写出失败：\(name)")
+                }
+                names.append(name)
+            }
         }
-        return outputs
+        return names.map { folder.appendingPathComponent($0) }
     }
 }
 
@@ -247,7 +213,7 @@ enum ToolRunner {
             break   // 多文件，走 run(urls:) 的特例
 
         case .resizeSmall:
-            let size = try pixelSize(url)
+            guard let size = Engine.imagePixelSize(url) else { throw ConversionError.failed("读不到图片尺寸") }
             let target = max(Int(Double(max(size.width, size.height)) * 0.5), 1)
             return [try sips(url, ["-Z", "\(target)"], suffix: "-小图")]
         case .rotateRight:
@@ -269,9 +235,9 @@ enum ToolRunner {
             return [try ConversionService.convert(source: url, format: format,
                                                    to: url.deletingLastPathComponent()) { _ in }]
         case .zipArchive:
-            let destination = OutputNaming.path(for: url, suffix: "", ext: "zip")
-            try Engine.convertArchive(source: url, destination: destination) { _ in }
-            return [destination]
+            return [try Engine.export(url, suffix: "", ext: "zip") { dest in
+                try Engine.convertArchive(source: url, destination: dest) { _ in }
+            }]
         }
         return []
     }
@@ -280,22 +246,12 @@ enum ToolRunner {
         guard let sips = Shell.which("sips") else {
             throw ConversionError.toolMissing("系统缺少 sips")
         }
-        let destination = OutputNaming.path(for: url, suffix: suffix)
-        let result = try Shell.run(sips, args + [url.path, "--out", destination.path])
-        guard result.status == 0 else {
-            throw ConversionError.failed("处理失败：\(result.stderr.suffix(160))")
+        return try Engine.export(url, suffix: suffix) { destination in
+            let result = try Shell.run(sips, args + [url.path, "--out", destination.path])
+            guard result.status == 0 else {
+                throw ConversionError.failed("处理失败：\(result.stderr.suffix(160))")
+            }
         }
-        return destination
-    }
-
-    private static func pixelSize(_ url: URL) throws -> (width: Int, height: Int) {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = props[kCGImagePropertyPixelWidth] as? Int,
-              let height = props[kCGImagePropertyPixelHeight] as? Int else {
-            throw ConversionError.failed("读不到图片尺寸")
-        }
-        return (width, height)
     }
 }
 
@@ -324,7 +280,7 @@ enum ActionRunner {
             var failures: [String] = []
             for url in urls {
                 let preferred = downloads.appendingPathComponent(url.lastPathComponent)
-                let destination = OutputNaming.occupied(preferred) ? OutputNaming.path(for: preferred, suffix: "") : preferred
+                let destination = Engine.available(preferred)
                 do { try FileManager.default.moveItem(at: url, to: destination) }
                 catch { failures.append("\(url.lastPathComponent)：\(error.localizedDescription)") }
             }
