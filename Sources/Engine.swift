@@ -48,10 +48,12 @@ struct Engine {
     private static let fallbackLock = NSLock()
 
     /// fileExists 会跟随链接，断开的链接仍然占名。
-    private static func occupied(_ url: URL) -> Bool {
+    static func byteCount(_ url: URL) -> Int64? {
         var info = stat()
-        return lstat(url.path, &info) == 0
+        return lstat(url.path, &info) == 0 ? info.st_size : nil
     }
+
+    private static func occupied(_ url: URL) -> Bool { byteCount(url) != nil }
 
     static func available(_ preferred: URL) -> URL {
         occupied(preferred) ? numbered(preferred, folder: false) { !occupied($0) } : preferred

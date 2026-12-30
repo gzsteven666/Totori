@@ -41,6 +41,15 @@ enum PublicationProperties {
         let saved = try Data(contentsOf: target)
         let destination = try fm.destinationOfSymbolicLink(atPath: link.path)
         precondition(saved == sentinel && destination == "missing" && !fm.fileExists(atPath: link.path))
+        // 输出统计不能把空文件、目录和断链当成不存在，也不能沿符号链接读到目标大小。
+        let empty = dir.appendingPathComponent("空白")
+        precondition(Engine.byteCount(empty) == nil)
+        try Data().write(to: empty)
+        for url in [target, link, dir, empty] + outputs {
+            let stat = try fm.attributesOfItem(atPath: url.path)
+            precondition(Engine.byteCount(url) == (stat[.size] as? NSNumber)?.int64Value)
+        }
+        try fm.removeItem(at: empty)
         precondition(Engine.available(target).lastPathComponent == "图集.v2 35.png")
 
         // 文件、文件夹互相占位时保留原件，目录名里的点不参与拆分。

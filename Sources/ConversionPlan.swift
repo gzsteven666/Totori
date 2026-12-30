@@ -110,7 +110,7 @@ struct ConversionPlan: Sendable {
                     var summary: ConversionOutputSummary?
                     do {
                         try cancellation.check()
-                        let before = byteCount(url)
+                        let before = Engine.byteCount(url)
                         if compress && before == nil { throw ConversionError.failed("读不到文件大小：\(url.lastPathComponent)") }
                         let output = try write(url, cancellation: cancellation, images: images,
                                                preparedImage: prepared[offset], preparedDocument: documents?.take(url)) { value in
@@ -119,7 +119,7 @@ struct ConversionPlan: Sendable {
                             fractions[offset] = max(fractions[offset], min(1, value))
                             progress(index, fractions[offset], fractions.reduce(0,+) / Double(range.count))
                         }
-                        if let before, let after = byteCount(output) {
+                        if let before, let after = Engine.byteCount(output) {
                             summary = ConversionOutputSummary(sourceExtension: url.pathExtension,
                                 outputExtension: output.pathExtension, sourceBytes: before, outputBytes: after)
                         } else if compress { throw ConversionError.failed("读不到压缩后文件大小") }
@@ -138,10 +138,6 @@ struct ConversionPlan: Sendable {
         return results
     }
 
-    private func byteCount(_ url: URL) -> Int64? {
-        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
-        return (attributes?[.size] as? NSNumber)?.int64Value
-    }
 }
 
 /// 独立文件和 PDF 页面共用同一套同步分组执行机制，调用方限定组宽。
