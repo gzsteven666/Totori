@@ -723,6 +723,10 @@ enum Properties {
                 precondition(job.timedOut != progressing && (!progressing || job.status == 0))
             }
         }
+        // 刷新空闲计时不能延长硬截止时间。子进程使用有限循环，计时器失效也能自行退出。
+        let busy = try Shell.run("/bin/sh", ["-c", "for i in 1 2 3 4 5 6 7 8; do echo go; sleep 0.1; done"],
+                                 timeout: 0.3, idleTimeout: 2, isProgress: { _ in true })
+        precondition(busy.timedOut && busy.status != 0)
         print("PASS naming and pipes")
     }
 

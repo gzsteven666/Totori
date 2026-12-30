@@ -217,3 +217,46 @@ check("cancel: unregister always forbids later execution", delivery < remove,
       *events, detached, delivery > first, delivery != remove, counterexample=True)
 check("cancel: second cancellation sees empty registry",
       Not(And(reg < second, second < remove, Not(late), Not(detached))), *events)
+
+# TrimExport's setts filter, in subtitle time-base units before rounding.
+# FFmpeg's -t excludes starts >= the selected duration. noise drops expired packets.
+pts, duration, limit, at = Reals("subtitle_pts packet_duration clip_duration sample_time")
+emitted = And(pts < limit, pts + duration > 0)
+start = high(0, pts)
+length = high(0, low(pts + duration, limit) - start)
+valid = [duration > 0, limit > 0]
+check("trim: no packet outside clip", Implies(emitted, And(
+    start >= 0, length > 0, start + length <= limit, length <= duration)), *valid)
+check("trim: identical visible time set",
+      And(emitted, start <= at, at < start + length) == And(0 <= at, at < limit, pts <= at, at < pts + duration),
+      *valid)
+check("trim: clipping start alone is enough", start + duration <= limit, *valid,
+      pts < 0, pts + duration < limit, emitted, counterexample=True)
+check("trim: unknown packet duration gives visible output", length > 0,
+      pts > 0, limit > pts, duration == 0, counterexample=True)
+
+# Shell.ProcessControl. Under its lock, an old wakeup rechecks the current idle
+# deadline. This assumes monotonic time, finite positive intervals and a running process.
+began, touched, now, idle, hard = Ints("began touched now idle hard")
+clock = [0 <= began, began <= touched, touched <= now, idle > 0, hard > 0]
+previous = low(began + hard, began + idle)
+current = low(began + hard, touched + idle)
+check("timer: no early stop after progress", now < current,
+      *clock, now >= previous, now < began + hard, now - touched < idle)
+check("timer: stale deadline is still valid", now >= current,
+      *clock, now >= previous, counterexample=True)
+check("timer: hard timeout cannot be postponed", now >= current, *clock, now >= began + hard)
+check("timer: next deadline does not move backwards", current >= previous, *clock)
+
+# ConversionResult. Each row contributes exactly one count, and no retained
+# original enters a retry. Historically separate optional fields allowed contradictions.
+result = Datatype("Outcome")
+for case in ("converted", "retained", "failed", "cancelled"):
+    result.declare(case)
+result = result.create()
+(item,) = Consts("item", result)
+states = [item == tag for tag in (result.converted, result.retained, result.failed, result.cancelled)]
+retry = Or(item == result.failed, And(Bool("include_cancelled"), item == result.cancelled))
+check("outcome: partition", sum(If(flag, 1, 0) for flag in states) == 1)
+check("outcome: completed work excluded from retry", Not(retry),
+      Or(item == result.converted, item == result.retained))

@@ -3,6 +3,22 @@ import Foundation
 /// Enumerate linearized register/unregister pairs interleaved with two cancels.
 enum CancellationProperties {
     static func verify() -> Bool {
+        let parent = ConversionCancellation.current
+        let outer = ConversionCancellation(), inner = ConversionCancellation()
+        inner.cancel()
+        // 嵌套操作恢复外层令牌，包括显式移除和抛出取消错误两条路径。
+        let isolated = ConversionCancellation.withCurrent(outer) {
+            guard ConversionCancellation.current === outer,
+                  ConversionCancellation.withCurrent(nil, perform: { ConversionCancellation.current == nil }),
+                  ConversionCancellation.current === outer else { return false }
+            do {
+                try ConversionCancellation.withCurrent(inner) { try ConversionCancellation.current?.check() }
+                return false
+            } catch is CancellationError {
+                return ConversionCancellation.current === outer && !outer.isCancelled
+            } catch { return false }
+        }
+        guard isolated && ConversionCancellation.current === parent else { return false }
         var checked = 0
         for count in 0...3 {
             // +i registers, −i unregisters, 0 cancels. Handler identities matter.
