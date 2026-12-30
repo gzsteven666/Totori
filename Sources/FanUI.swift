@@ -38,6 +38,14 @@ struct FanView: View {
             if let pointer = model.pointer {
                 draggedChip(at: pointer.point)
                 hand(at: pointer.point, angle: pointer.angle)
+                if !model.fileLabel.isEmpty {
+                    Text(model.fileLabel)
+                        .font(.system(size: Palette.TypeSize.micro, weight: .semibold))
+                        .foregroundStyle(Palette.textPrimary).padding(.horizontal, 4).padding(.vertical, 1)
+                        .background(Palette.surface, in: Capsule())
+                        .position(x: pointer.point.x, y: pointer.point.y + 18)
+                        .allowsHitTesting(false)
+                }
             }
             if let index = model.highlighted, model.items.indices.contains(index) {
                 selectionCaption(model.items[index])
@@ -68,9 +76,9 @@ struct FanView: View {
     private func draggedChip(at point: CGPoint) -> some View {
         ZStack {
             // 先在卡片下方压一层柔光，遮住系统那张大拖影
-            RadialGradient(colors: [Palette.canvas.opacity(0.92), Palette.canvas.opacity(0)],
-                           center: .center, startRadius: 18, endRadius: 74)
-                .frame(width: 148, height: 148)
+            RadialGradient(colors: [Palette.canvas.opacity(0.76), Palette.canvas.opacity(0)],
+                           center: .center, startRadius: 18, endRadius: 56)
+                .frame(width: 112, height: 112)
                 .allowsHitTesting(false)
 
             RoundedRectangle(cornerRadius: Palette.Radius.card, style: .continuous)
@@ -85,25 +93,13 @@ struct FanView: View {
                     if let icon = model.fileIcon {
                         Image(nsImage: icon)
                             .resizable()
-                            .frame(width: 36, height: 36)
+                            .frame(width: 32, height: 32)
+                            .offset(y: model.fileLabel.isEmpty ? 0 : -6)
                     } else {
                         Image(systemName: "doc.fill")
                             .font(.system(size: 22))
                             .foregroundStyle(Palette.brand)
-                    }
-                }
-                .overlay(alignment: .bottom) {
-                    if !model.fileLabel.isEmpty {
-                        Text(model.fileLabel)
-                            .font(.system(size: Palette.TypeSize.micro, weight: .medium))
-                            .foregroundStyle(Palette.textSecondary)
-                            .padding(.horizontal, 3)
-                            .padding(.vertical, 1)
-                            .background(
-                                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                    .fill(Palette.surface.opacity(0.9))
-                            )
-                            .offset(y: 8)
+                            .offset(y: model.fileLabel.isEmpty ? 0 : -6)
                     }
                 }
         }
@@ -117,14 +113,17 @@ struct FanView: View {
     /// 就像游戏里 BT 靠近时地上一步步出现的手印。爬到内圈后不再前进，更早的手印慢慢消散。
     /// 纯按时间推算，不保存状态；两串的起点按这次轮盘出现的时刻取，每次不一样。
     private var approachingPrints: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: Palette.reduceMotion || !model.appeared)) { context in
-            let interval = 0.3
+        // 18 步落完就停止刷新。悬停中的焦油涟漪另有自己的时钟。
+        let interval = 0.3
+        let frameCount = (Palette.reduceMotion || !model.appeared || model.debugPrintsElapsed != nil) ? 0 : 162
+        let dates = (0...frameCount).lazy.map { printsStart.addingTimeInterval(Double($0) / 30) }
+        return TimelineView(.explicit(dates)) { context in
             let elapsed = model.debugPrintsElapsed
                 ?? (Palette.reduceMotion ? interval * 8 : max(0, context.date.timeIntervalSince(printsStart)))
             // 每串最多爬 9 步；两串交替出手，所以总数是 18
             let newest = min(Int(elapsed / interval), 17)
             ZStack {
-                ForEach(0...newest, id: \.self) { index in
+                ForEach(max(0, newest - 12)...newest, id: \.self) { index in
                     approachingPrint(index, age: elapsed - Double(index) * interval, newest: newest)
                 }
             }
@@ -163,42 +162,29 @@ struct FanView: View {
             .position(position)
     }
 
-    /// 两套素材共用朝向与抓取时间，冥滩手印按下时缩小，森林小爪则伸向卡片。
+    /// 保持原图比例，手指向内收，接触点停在文件卡片边缘。
     private func hand(at point: CGPoint, angle: Double) -> some View {
-        let beach = theme.isBeach
         let phase = model.pawPhase
-        let rotation = Angle.radians(angle + .pi / 2)
-        let distance: CGFloat = beach ? 34 : 36
-        let dir = CGVector(dx: cos(angle), dy: sin(angle))
-        let pose: (press: CGFloat, scale: CGFloat) = switch phase {
-        case .idle: (beach ? -3 : 0, 1)
-        case .reach: (beach ? -3 : -4, 1)
-        case .grasp: beach ? (6, 0.86) : (5, 1.14)
-        case .pull: beach ? (4, 0.92) : (3, 1.08)
-        }
-        let press = Palette.reduceMotion ? 0 : pose.press
-        let spring = Animation.spring(response: beach ? 0.22 : 0.24, dampingFraction: beach ? 0.60 : 0.72)
+        let angle = Angle.radians(angle + .pi / 2)
+        let hold = phase == .grasp || phase == .pull
+        let reduced = Palette.reduceMotion
+        let distance: CGFloat = reduced ? 40 : (phase == .grasp ? 37 : phase == .pull ? 41 : 45)
         return Group {
-            if beach {
-                BTHandprint(seed: 7, gravity: rotation)
+            if theme.isBeach {
+                BTHandprint(seed: 7, gravity: angle)
                     .frame(width: 38, height: 60)
-            } else if let open = PawAssets.open,
-                      let image = (phase == .grasp || phase == .pull) ? PawAssets.grasp : open {
-                Image(nsImage: image)
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(width: 44, height: 56)
+            } else {
+                ThemePaw(theme: theme, grasped: hold).frame(width: 52, height: 52)
             }
         }
-        .rotationEffect(rotation)
-        .scaleEffect(pose.scale)
-        .offset(x: dir.dx * press, y: dir.dy * press)
-        .position(x: point.x - dir.dx * distance, y: point.y - dir.dy * distance)
-        .opacity(phase == .idle ? 0 : (beach ? 0.95 : 0.90))
-        .scaleEffect(!beach && phase == .idle ? 0.55 : 1)
-        .shadow(color: beach ? .clear : .black.opacity(phase == .idle ? 0.10 : 0.16), radius: 2, y: 1)
+        .shadow(color: .black.opacity(hold ? 0.21 : 0.13), radius: hold ? 1.5 : 3, y: 1)
+        .scaleEffect(reduced || phase != .grasp ? 1 : 0.96)
+        .offset(y: distance)
+        .opacity(phase == .idle ? 0 : 1)
+        .animation(reduced ? nil : .spring(response: 0.21, dampingFraction: 0.9), value: phase)
+        .rotationEffect(angle)
+        .position(point)
         .allowsHitTesting(false)
-        .animation(Palette.reduceMotion ? .easeOut(duration: 0.12) : spring, value: phase)
     }
 
     private var readingPill: some View {

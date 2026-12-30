@@ -55,7 +55,7 @@ struct TotoriApp: App {
 
     var body: some Scene {
         WindowGroup("Totori", id: "main") {
-            ContentView(model: model).followsTheme()
+            ContentView(model: model)
         }
         .windowResizability(.contentMinSize)
         .commands {

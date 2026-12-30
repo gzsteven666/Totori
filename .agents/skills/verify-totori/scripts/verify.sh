@@ -45,7 +45,7 @@ done
 run --properties
 if [[ $mode == full ]]; then
   for flag in menu-mode favorites favorite-preview fan-safety interactions task-options recent-tasks workflow \
-      output-summary conversion-impact comparison-batch shelf-enhancements theme shelf-ui comparison-ui iteration; do
+      output-summary conversion-impact comparison-batch shelf-enhancements theme assets paw paw-tick shelf-ui comparison-ui iteration; do
     run "--probe-$flag"
   done
   run --selftest

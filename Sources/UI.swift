@@ -42,6 +42,7 @@ struct ContentView: View {
             Divider().overlay(Palette.line.opacity(0.5))
             footer
         }
+        .id(theme) // 只更新内容，保留上层的文件选择与预览状态。
         .tint(Palette.brand)
         .frame(minWidth: 760, minHeight: 560)
         .onDrop(of: [.fileURL], isTargeted: $isTargeted) { providers in
@@ -108,25 +109,8 @@ struct ContentView: View {
     private var emptyState: some View {
         VStack(spacing: 20) {
             Spacer(minLength: 12)
-            Group {
-                if theme.isBeach {
-                    // 冥滩：不用凝胶球和小爪子，只留一个 BT 手印；拖文件进来时手印微微放大、变亮
-                    BTHandprint(seed: 23)
-                        .frame(width: 74, height: 118)
-                        .scaleEffect(isTargeted && !Palette.reduceMotion ? 1.06 : 1)
-                        .brightness(isTargeted ? 0.08 : 0)
-                        .animation(.easeOut(duration: 0.18), value: isTargeted)
-                } else {
-                    JellyOrb(diameter: 104, active: isTargeted) {
-                        if let paw = PawAssets.open {
-                            Image(nsImage: paw).resizable().scaledToFit()
-                        } else {
-                            Image(systemName: "tray.and.arrow.down").font(.system(size: 30, weight: .light))
-                                .foregroundStyle(Palette.brand)
-                        }
-                    }
-                }
-            }.accessibilityHidden(true)
+            DropArtwork(theme: theme, active: isTargeted)
+                .accessibilityHidden(true)
             VStack(spacing: 9) {
                 Text("把文件拖到这里").font(.system(size: 22, weight: .semibold))
                     .foregroundStyle(Palette.textPrimary)

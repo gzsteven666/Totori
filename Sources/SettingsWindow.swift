@@ -3,10 +3,12 @@ import SwiftUI
 
 /// 设置面板：拖拽快捷键、外观、压缩默认值。
 @MainActor
-enum SettingsWindow {
+final class SettingsWindow: ObservableObject {
+    // 面板随配色重建时保留当前分栏，再次打开仍从“操作”开始。
+    @Published var category: SettingsCategory = .operation
     private static let panel = PanelKit()
     static func present() {
-        panel.show("Totori · 设置", width: 600, height: 640, content: SettingsView())
+        panel.show("Totori · 设置", width: 600, height: 640, content: SettingsView(window: SettingsWindow()))
     }
 }
 
@@ -17,13 +19,13 @@ struct SettingsView: View {
 
     @ObservedObject private var shortcuts = KeyMap.shared
     @State private var shortcutNotice: String?
-    @State private var category: SettingsCategory = .operation
+    @ObservedObject var window: SettingsWindow
     @State private var showsModifierHelp = false
 
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("", selection: $category) {
+            Picker("", selection: $window.category) {
                 ForEach(SettingsPresentation.categories) { item in
                     Text(item.title).tag(item)
                 }
@@ -35,7 +37,7 @@ struct SettingsView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    switch category {
+                    switch window.category {
                     case .operation: operationSection
                     case .conversion: conversionSection
                     case .appearance: appearanceSection
@@ -45,6 +47,7 @@ struct SettingsView: View {
             }
         }
         .frame(width: 600, height: 640)
+        .background(Palette.canvas)
         .tint(Palette.brand)
         .accentColor(Palette.brand)
     }
@@ -184,21 +187,13 @@ struct SettingsView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .tint(Palette.brand)
+            .frame(maxWidth: .infinity)
+            .accessibilityLabel("主题")
             .accessibilityIdentifier("settings.theme")
 
-            HStack(spacing: 10) {
-                ThemeSwatch()
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("当前：\(theme.title)")
-                        .font(.system(size: Palette.TypeSize.caption, weight: .medium))
-                        .foregroundStyle(Palette.textPrimary)
-                    Text("影响整个界面的强调色与底色，包括花瓣、窗口和浮窗；切换立即生效")
-                        .font(.system(size: Palette.TypeSize.micro))
-                        .foregroundStyle(Palette.textSecondary)
-                }
-                Spacer()
-            }
-            .padding(.top, 2)
+            ThemeSwatch().padding(.vertical, 10)
+            Text("主题会更改窗口、轮盘和浮窗的配色，切换后立即生效。")
+                .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
         }
     }
 

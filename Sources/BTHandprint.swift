@@ -14,14 +14,7 @@ private extension Path {
     }
 }
 
-/// 冥滩主题的 BT 手印，手指朝上（-y）。
-///
-/// 形状参考了游戏实机里 BT 出现时地上的手印（细长张开的手指、窄掌根、左右手交替爬行），
-/// 外观参考《死亡搁浅 2》封面的美术处理（印痕断续、往下淌的滴痕、细碎飞溅）。
-/// 图形是程序生成的原创形状，不描摹任何官方图案。
-/// - `mirrored`：右手（默认是拇指在右侧的左手），轨迹里左右交替用；
-/// - `gravity`：这个手印在屏幕上会被转多少度。滴痕按它反向计算，所以不管手朝哪边，滴痕都往屏幕下方流。
-/// 比例约为宽 0.62 : 高 1。长短、弯曲、断口、滴痕都按种子抖动，同一组参数每次画出来一样。
+/// 原创的湿掌印。以 100 × 150 为局部坐标，镜像时同时反转重力，旋转后水珠仍朝下。
 struct HandprintShape: Shape {
     var seed: UInt64 = 1
     var mirrored = false
@@ -29,189 +22,149 @@ struct HandprintShape: Shape {
 
     func path(in rect: CGRect) -> Path {
         var random = SplitMix64(seed: seed)
-        func jitter(_ amount: CGFloat) -> CGFloat { (random.unit() - 0.5) * 2 * amount }
-        let w = rect.width, h = rect.height
-        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: rect.minX + x * w, y: rect.minY + y * h) }
-
-        // 掌心：指根一线宽、掌根窄，像真实手掌按下去的形状；锚点各自抖动后用曲线连成毛糙的轮廓
-        let anchors: [(CGFloat, CGFloat)] = [
-            (0.25, 0.48), (0.37, 0.445), (0.50, 0.435), (0.63, 0.445), (0.73, 0.49),
-            (0.76, 0.57), (0.71, 0.66), (0.62, 0.73), (0.50, 0.755), (0.39, 0.735),
-            (0.31, 0.67), (0.25, 0.58),
-        ]
-        var outline: [CGPoint] = []
-        for (index, (x, y)) in anchors.enumerated() {
-            outline.append(point(x + jitter(0.025), y + jitter(0.018)))
-            // 相邻锚点之间再插一个抖动更大的点，边缘才有细碎的起伏
-            let (nx, ny) = anchors[(index + 1) % anchors.count]
-            outline.append(point((x + nx) / 2 + jitter(0.02), (y + ny) / 2 + jitter(0.015)))
+        func jitter(_ amount: CGFloat) -> CGFloat { (2 * random.unit() - 1) * amount }
+        func stain(_ points: [(CGFloat, CGFloat)]) -> Path {
+            Path(smoothing: points.map { CGPoint(x: $0.0 + jitter(0.82), y: $0.1 + jitter(0.82)) })
         }
-        var hand = Path(smoothing: outline)
-
-        // 手指：(根部 x, 根部 y, 长度, 根部粗细, 角度°)，从左到右是小指、无名指、中指、食指、拇指
-        let fingers: [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)] = [
-            (0.29, 0.50, 0.24, 0.078, -21),
-            (0.39, 0.465, 0.31, 0.088, -9),
-            (0.51, 0.455, 0.35, 0.092, 1),
-            (0.63, 0.47, 0.31, 0.088, 12),
-            (0.72, 0.62, 0.23, 0.096, 50),   // 拇指：从掌侧偏下伸出、向外张开
+        // 掌根、掌骨与拇指球的受力区连成偏心的洼地，拇指内侧留一道没压实的空隙。
+        var hand = stain([(16, 71), (23, 66), (32, 65), (39, 61), (50, 62), (58, 63), (67, 65),
+                          (70, 69), (67, 76), (55, 82), (51, 92), (56, 85), (65, 81), (72, 75),
+                          (82, 72), (81, 82), (74, 95), (70, 107), (65, 114), (56, 116), (50, 114),
+                          (42, 118), (33, 113), (27, 106), (25, 95), (18, 86), (17, 78)])
+        // 由根到尖的接触带。指节轻、指腹重。食指与中指的弧度也不同。
+        let digits: [(CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            (22, 73, 7, 33, 4.6), (34, 69, 25, 16, 5.5), (48, 67, 48, 6, 5.9),
+            (61, 70, 73, 15, 5.7), (71, 89, 93, 55, 6.5)
         ]
-        for (x, y, length, width, degrees) in fingers {
-            let len = h * length * (1 + jitter(0.1))
-            let base = w * width * (1 + jitter(0.12))
-            let bend = jitter(0.12) * len          // 手指微微弯
-            let angle = (degrees + jitter(5)) * .pi / 180
-            let transform = CGAffineTransform(translationX: point(x, y).x, y: point(x, y).y).rotated(by: angle)
-            // 约三分之一的手指在中段断开一道缝，像没按实
-            let gapAt: CGFloat? = random.unit() < 0.35 ? 0.45 + random.unit() * 0.2 : nil
-            // 缝要够宽才读得出是“没按实”，太窄会像一道接缝线
-            let gap = h * (0.022 + random.unit() * 0.016)
-            var pieces: [(CGFloat, CGFloat)] = [(0, 1)]
-            if let gapAt { pieces = [(0, gapAt), (gapAt + gap / len, 1)] }
-            for (from, to) in pieces where to > from {
-                // 沿长度取点：宽度从根部收到指尖的六成，左右边缘各自抖动；走向与掌心一致
-                let steps = 7
-                var left: [CGPoint] = [], right: [CGPoint] = []
-                for i in 0...steps {
-                    let t = from + (to - from) * CGFloat(i) / CGFloat(steps)
-                    let half = base / 2 * (1 - 0.4 * t) * (1 + jitter(0.1))
-                    let cx = bend * t * t
-                    left.append(CGPoint(x: cx - half, y: -len * t))
-                    right.append(CGPoint(x: cx + half * (1 + jitter(0.08)), y: -len * t))
-                }
-                var finger = Path()
-                finger.move(to: left[0])
-                for p in left.dropFirst() { finger.addLine(to: p) }
-                if to >= 1 {
-                    // 指尖：收成圆钝的尖
-                    let tip = CGPoint(x: bend + jitter(base * 0.05), y: -len - base * 0.32)
-                    finger.addQuadCurve(to: right[steps], control: tip)
-                } else {
-                    finger.addLine(to: right[steps])
-                }
-                for p in right.reversed().dropFirst() { finger.addLine(to: p) }
-                finger.closeSubpath()
-                hand.addPath(finger, transform: transform)
+        for (x, y, tx, ty, radius) in digits {
+            let dx = tx - x + jitter(1.6), dy = ty - y + jitter(2.5)
+            let length = hypot(dx, dy)
+            let transform = CGAffineTransform(translationX: x, y: y).rotated(by: atan2(dx, -dy))
+            let r = radius + jitter(0.5), bend = jitter(3.1)
+            let gap = random.unit() > 0.2 ? 0.07 + jitter(0.07) : -0.05
+            func pad(_ from: CGFloat, _ to: CGFloat, _ width: CGFloat) {
+                let p: [(CGFloat, CGFloat)] = [(-0.55, 0), (-0.96, 0.16), (-0.62, 0.42), (-1, 0.72),
+                    (-0.93, 0.9), (-0.5, 1), (0.4, 1), (0.9, 0.91), (1, 0.68), (0.67, 0.28), (0.76, 0.05), (0.3, -0.05)]
+                let path = stain(p.map { u, v in
+                    let t = from + (to - from) * v
+                    return (u * width + bend * sin(t * .pi), -length * t)
+                })
+                hand.addPath(path, transform: transform)
             }
+            pad(0, 0.53, r * 0.65)
+            pad(0.50 + gap, 1, r)
         }
-
-        // 细碎飞溅：手印周围零星的小点
-        for _ in 0..<(10 + Int(random.unit() * 10)) {
-            let t = Double(random.unit()) * 2 * .pi
-            let distance = 0.30 + random.unit() * 0.2
-            let c = point(0.5 + CGFloat(cos(t)) * distance * 0.85, 0.45 + CGFloat(sin(t)) * distance * 0.6)
-            let r = w * (0.006 + pow(random.unit(), 2) * 0.018)
-            hand.addEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2))
-        }
-
-        // 右手：整只手左右翻转。翻转会反转走向，但整只手一起翻，各部分之间仍然一致
-        let mirror = CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: rect.minX * 2 + w, ty: 0)
-        var path = mirrored ? hand.applying(mirror) : hand
-        // 滴痕先在“翻转前”的坐标里画（位置和角度都预先翻转），最后和手一起翻转一次：
-        // 这样滴痕的走向和翻转后的手掌一致，重叠处按非零规则合成一体，不会抵消成空洞
-        var drops = Path()
-
-        // 滴痕：在最终坐标里画，方向按 gravity 反算，屏幕上始终朝下。
-        // 粗细差别大，多数细长，少数粗；有的中段鼓起一截，末端挂一颗水滴
+        // 掌根干痕反向绕行，从非零填充区域扣除。
+        let dry = stain([(33, 109), (40, 104), (46, 92), (47, 94), (44, 103), (50, 102), (40, 106), (38, 110)])
+        hand.addPath(dry.applying(CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: 86, ty: 0)))
         let fall = CGFloat(mirrored ? gravity.radians : -gravity.radians)
-        let drips = 6 + Int(random.unit() * 6)
-        for _ in 0..<drips {
-            let origin = point(0.32 + random.unit() * 0.38, 0.52 + random.unit() * 0.2)
-            // 手印转了方向时，“向下”可能指向画框侧边：滴痕长度限制在画框以内，免得被截出一道斜切口
-            let down = CGVector(dx: -sin(fall), dy: cos(fall))
-            func room(_ value: CGFloat, _ low: CGFloat, _ high: CGFloat, _ step: CGFloat) -> CGFloat {
-                abs(step) < 0.001 ? .infinity : ((step > 0 ? high : low) - value) / step
+        for i in 0..<36 {
+            let a = random.unit() * 2 * .pi
+            let x = 49 + cos(a) * (32 + random.unit() * 14), y = 76 + sin(a) * (45 + random.unit() * 16)
+            let r = 0.32 + pow(random.unit(), 3) * 1.45
+            hand.addEllipse(in: CGRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r))
+            if i < 4 {
+                let start = CGPoint(x: 47 + jitter(16), y: 100 + jitter(7))
+                let d = min(16 + 21 * random.unit(), 144 - start.y, 95 - start.x, start.x - 5)
+                let trail = stain([(-1.8, -4), (2.3, -4), (0.36, 9), (1.1, d), (0, d + 2), (-1.3, d), (-0.55, 8)])
+                hand.addPath(trail, transform: CGAffineTransform(translationX: start.x, y: start.y).rotated(by: fall))
             }
-            let inset = w * 0.04
-            let available = min(room(origin.x, rect.minX + inset, rect.maxX - inset, down.dx),
-                                room(origin.y, rect.minY + inset, rect.maxY - inset, down.dy))
-            let length = min(h * (0.1 + pow(random.unit(), 1.3) * 0.34), max(0, available - w * 0.04))
-            guard length > w * 0.04 else { continue }
-            let thick = w * (0.008 + pow(random.unit(), 2.2) * 0.04)
-            let root = thick * (1.3 + random.unit() * 0.8)
-            let bulge = random.unit() < 0.3 ? thick * 0.6 : 0
-            var drip = Path()
-            // 以 +y 为流向画，右边向下、底边向左、左边向上（与掌心同一走向）
-            drip.move(to: CGPoint(x: root / 2, y: -thick))
-            drip.addQuadCurve(to: CGPoint(x: thick / 2, y: length * 0.3), control: CGPoint(x: thick / 2, y: 0))
-            drip.addQuadCurve(to: CGPoint(x: thick / 2, y: length * 0.75),
-                              control: CGPoint(x: thick / 2 + bulge, y: length * 0.55))
-            drip.addLine(to: CGPoint(x: thick / 2, y: length))
-            drip.addLine(to: CGPoint(x: -thick / 2, y: length))
-            drip.addLine(to: CGPoint(x: -thick / 2, y: length * 0.75))
-            drip.addQuadCurve(to: CGPoint(x: -thick / 2, y: length * 0.3),
-                              control: CGPoint(x: -thick / 2 - bulge, y: length * 0.55))
-            drip.addQuadCurve(to: CGPoint(x: -root / 2, y: -thick), control: CGPoint(x: -thick / 2, y: 0))
-            drip.closeSubpath()
-            let bead = max(thick * 0.75, w * 0.008)
-            drip.addEllipse(in: CGRect(x: -bead, y: length - bead * 0.8, width: bead * 2, height: bead * 2.6))
-            drops.addPath(drip, transform: CGAffineTransform(translationX: origin.x, y: origin.y).rotated(by: fall))
         }
-        path.addPath(mirrored ? drops.applying(mirror) : drops)
-        return path
+        return hand.applying(CGAffineTransform(translationX: mirrored ? rect.maxX : rect.minX, y: rect.minY)
+            .scaledBy(x: rect.width / (mirrored ? -100 : 100), y: rect.height / 150))
     }
 }
 
-/// 一个 BT 手印：哑光灰白，带深浅斑驳和一圈很淡的内阴影，看起来是按进去的印痕，而不是贴上去的贴纸。
-/// 画一次就缓存成位图：轮盘每帧都会重画，几十条路径加噪点逐帧算太浪费。
+/// 图标、拖放区和轮盘共用湿掌印。缓存以成本和数量为限，长时间转码时旧图可淘汰。
 struct BTHandprint: View {
     var seed: UInt64 = 1
     var mirrored = false
-    /// 这个手印在屏幕上会被旋转的角度（调用方 rotationEffect 用的同一个值），用来让滴痕朝下
     var gravity: Angle = .zero
 
     var body: some View {
         GeometryReader { geometry in
             if let image = HandprintCache.image(seed: seed, mirrored: mirrored, gravity: gravity, size: geometry.size) {
-                Image(decorative: image, scale: HandprintCache.scale).resizable()
+                Image(decorative: image, scale: 2).resizable().interpolation(.high)
+                    .shadow(color: .white.opacity(0.45), radius: 0.65, y: 0.65)
             }
-        }
-    }
-
-    /// 实际的绘制内容，交给缓存渲染
-    struct Artwork: View {
-        var seed: UInt64
-        var mirrored: Bool
-        var gravity: Angle
-
-        var body: some View {
-            let shape = HandprintShape(seed: seed, mirrored: mirrored, gravity: gravity)
-            ZStack {
-                // 压痕：用整体外轮廓做内阴影（逐段描边会把内部接缝也描出来）
-                shape.fill(Color(red: 0.80, green: 0.81, blue: 0.82)
-                    .shadow(.inner(color: .black.opacity(0.4), radius: 1.6))
-                    .shadow(.inner(color: .white.opacity(0.25), radius: 0.6, x: 0.6, y: 0.8)))
-                // 质感：放大的噪点做成大块的深浅斑驳，再叠极淡的细颗粒，像干涸的颜料，而不是砂纸
-                Grain.layer(opacity: 0.35, scale: 0.18, smooth: true).blendMode(.multiply).mask(shape)
-                Grain.layer(opacity: 0.12, offset: 37).blendMode(.multiply).mask(shape)
-            }
-            .opacity(0.9)
-            .blur(radius: 0.25)
-            .compositingGroup()
-            .shadow(color: .black.opacity(0.35), radius: 1, y: 0.5)
         }
     }
 }
 
-/// 手印位图缓存：按种子和尺寸（取整）区分。
 @MainActor
 enum HandprintCache {
-    static let scale: CGFloat = 2
-    private static var images: [String: CGImage] = [:]
+    private static let images: NSCache<NSString, CGImage> = {
+        let cache = NSCache<NSString, CGImage>()
+        cache.totalCostLimit = 8 * 1024 * 1024
+        cache.countLimit = 144
+        return cache
+    }()
 
-    /// 方向按 10° 取整：轨迹里的手印朝向各不相同，取整后缓存仍然能复用，滴痕偏差肉眼看不出
     static func image(seed: UInt64, mirrored: Bool, gravity: Angle, size: CGSize) -> CGImage? {
-        guard size.width > 1, size.height > 1 else { return nil }
-        let degrees = Int((gravity.degrees / 10).rounded()) * 10
-        let key = "\(seed)|\(mirrored)|\(degrees)|\(Int(size.width))x\(Int(size.height))"
-        if let cached = images[key] { return cached }
-        let renderer = ImageRenderer(content: BTHandprint.Artwork(seed: seed, mirrored: mirrored,
-                                                                  gravity: .degrees(Double(degrees)))
-            .frame(width: size.width, height: size.height))
-        renderer.scale = scale
-        guard let image = renderer.cgImage else { return nil }
-        images[key] = image
+        guard size.width > 1, size.height > 1, gravity.degrees.isFinite else { return nil }
+        let w = Int(min(640, max(80, (size.width * 2).rounded())))
+        let h = Int(min(1024, max(120, (size.height * 2).rounded())))
+        let turn = gravity.degrees.truncatingRemainder(dividingBy: 360)
+        let angle = (Int((turn / 10).rounded()) + 36) % 36 * 10
+        let key = "\(seed)|\(mirrored)|\(angle)|\(w)x\(h)" as NSString
+        if let image = images.object(forKey: key) { return image }
+        let shape = HandprintShape(seed: seed, mirrored: mirrored, gravity: .degrees(Double(angle)))
+        guard let image = render(shape, w, h) else { return nil }
+        images.setObject(image, forKey: key, cost: image.bytesPerRow * h)
         return image
+    }
+
+    /// 由接触面的高度差确定反射方向，让薄边、指腹和深色积液各有不同的亮度。
+    private static func render(_ shape: HandprintShape, _ w: Int, _ h: Int) -> CGImage? {
+        guard let mask = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                   space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue),
+              let ink = mask.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        defer { withExtendedLifetime(mask) {} }
+        mask.clear(CGRect(x: 0, y: 0, width: w, height: h))
+        mask.setFillColor(gray: 1, alpha: 1)
+        mask.translateBy(x: 0, y: CGFloat(h))
+        mask.scaleBy(x: 1, y: -1)
+        let area = CGRect(x: 1, y: 1, width: w - 2, height: h - 2)
+        mask.clip(to: area)
+        mask.addPath(shape.path(in: area).cgPath)
+        mask.fillPath()
+        // 双向距离变换。仅采样带一圈留白的图形，水平、竖直和对角邻居始终在图内。
+        let interior = (w + 1)..<(w * h - w - 1)
+        var height = [Float](repeating: 0, count: w * h)
+        for i in interior where ink[i] > 0 {
+            height[i] = min(height[i - 1], height[i - w], min(height[i - w - 1], height[i - w + 1]) + 0.414) + Float(ink[i]) / 255
+        }
+        for i in interior.reversed() where ink[i] > 0 {
+            height[i] = min(height[i], min(height[i + 1], height[i + w]) + 1, min(height[i + w + 1], height[i + w - 1]) + 1.414)
+        }
+        // 将像素距离换回局部坐标，避免小图的油膜边缘变成整圈白线。
+        let unit = Float(w) / 100
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        var random = SplitMix64(seed: shape.seed)
+        for i in interior where ink[i] > 0 {
+            let x = Float(i % w) / unit, y = Float(i / w) / unit
+            let d = height[i] / unit
+            let jitter = Float(random.unit()) - 0.5
+            let a = (height[i + 1] - height[i - 1]) * 0.48, b = (height[i + w] - height[i - w]) * 0.48
+            let ripple = sin(0.15 * x + 0.10 * y) + 0.55 * sin(0.32 * y - 0.18 * x) + 0.2 * sin(0.77 * x + 0.41 * y)
+            let rim = max(0, 1 - d / 3.1)
+            let light = (b * 0.8 - a * 0.65) * rim
+            let horizon = 0.33 * sin((x - 0.6 * y) * 0.165) + 0.22 * ripple + 0.014 * jitter + light
+            let sky = min(1, max(0, 0.5 + 7 * (horizon - 0.24)))
+            let flare = max(0, 1 - abs(horizon - 0.35) * 17) * (0.33 + 0.67 * rim)
+            let air = max(0, 1 - abs(d - 1.4) * 1.2) * (0.57 + 0.38 * ripple)
+            let shine = 3 + sky * (49 + 12 * ripple) + 190 * flare + 85 * air + 27 * rim + 4 * jitter
+            let tint: Float = light > 0.19 ? -0.18 : 0.13
+            let alpha = Float(ink[i]) / 255
+            pixels[4 * i] = UInt8(clamping: Int(min(255, shine * (1 - tint)) * alpha))
+            pixels[4 * i + 1] = UInt8(clamping: Int(min(255, shine) * alpha))
+            pixels[4 * i + 2] = UInt8(clamping: Int(min(255, shine * (1 + tint)) * alpha))
+            pixels[4 * i + 3] = ink[i]
+        }
+        guard let provider = CGDataProvider(data: Data(pixels) as CFData) else { return nil }
+        return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 4 * w,
+                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 }
 
@@ -230,21 +183,6 @@ enum Grain {
                        space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: 0),
                        provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
     }()
-
-    /// 平铺的噪点层；`offset` 让两层噪点错开，避免看出重复
-    /// - Parameters:
-    ///   - scale: 小于 2 时每个噪点被放大，配合 `smooth` 插值就成了柔和的斑驳
-    @ViewBuilder
-    static func layer(opacity: Double, offset: CGFloat = 0, scale: CGFloat = 2, smooth: Bool = false) -> some View {
-        if let image {
-            Image(decorative: image, scale: scale)
-                .resizable(resizingMode: .tile)
-                .interpolation(smooth ? .high : .none)
-                .offset(x: offset, y: offset * 0.6)
-                .padding(-offset)
-                .opacity(opacity)
-        }
-    }
 }
 
 /// 在一块区域里陆续浮现、停留再消散的手印。纯粹由时间推算，不保存状态：
@@ -389,7 +327,10 @@ struct TarPetal: View {
                 .mask(LinearGradient(colors: [.white, .clear], startPoint: .top, endPoint: .center))
                 .mask(shape)
             // 极淡的斑驳，只打破纯黑的平面感，不能多，否则焦油会变成灰色的毡子
-            Grain.layer(opacity: 0.07, scale: 0.25, smooth: true).blendMode(.screen).mask(shape)
+            if let grain = Grain.image {
+                Image(decorative: grain, scale: 0.25).resizable(resizingMode: .tile)
+                    .interpolation(.high).opacity(0.07).blendMode(.screen).mask(shape)
+            }
             outline.stroke(hot ? Color(red: 0.93, green: 0.88, blue: 0.76) : Color.white.opacity(0.07),
                            lineWidth: hot ? 1 : 0.5)
         }

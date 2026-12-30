@@ -193,7 +193,7 @@ struct GlassSurface: View {
     }
 }
 
-/// 龙猫小手素材（浅灰手背 / 合拢两帧）
+/// 两个姿态共用同一套毛发明暗，色泽由主题决定。
 enum PawAssets {
     static let open: NSImage? = load("totori-paw-open")
     static let grasp: NSImage? = load("totori-paw-grasp")
@@ -205,25 +205,28 @@ enum PawAssets {
     }
 }
 
-/// 主题小样：胶囊 + 图标 + 文字，设置预览与自检共用
+/// 与主窗口共用实际拖入图案，鼠标停留时显示接住文件的姿态。
 struct ThemeSwatch: View {
     @AppStorage("totori.theme") private var theme: FanTheme = .forest
+    @State private var holding = false
 
     var body: some View {
-        Capsule()
-            .fill(LinearGradient(colors: [theme.glass.top, theme.glass.bottom],
-                                 startPoint: .top, endPoint: .bottom))
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.7), lineWidth: 0.8))
-            .overlay(
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                        .font(.system(size: 9, weight: .medium))
-                        .accessibilityHidden(true)
-                    Text("示例").font(.system(size: Palette.TypeSize.micro, weight: .medium))
-                }
-                .foregroundStyle(theme.glass.ink)
-            )
-            .frame(width: 96, height: 30)
+        VStack(spacing: 18) {
+            DropArtwork(theme: theme, active: holding)
+            Text(theme.title).font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(Palette.textPrimary)
+            Text(holding ? "接收文件时的外观" : "将指针移入，预览接收文件的动作")
+                .font(.system(size: Palette.TypeSize.caption))
+                .foregroundStyle(Palette.textSecondary)
+        }
+        .frame(maxWidth: .infinity).frame(height: 276)
+        .background(Palette.canvas, in: RoundedRectangle(cornerRadius: Palette.Radius.panel))
+        .overlay(RoundedRectangle(cornerRadius: Palette.Radius.panel)
+            .strokeBorder(Palette.line, style: StrokeStyle(lineWidth: 1, dash: [6, 5])))
+        .contentShape(Rectangle())
+        .onHover { holding = $0 }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("当前主题，\(theme.title)")
     }
 }
 

@@ -80,7 +80,7 @@ struct AppIconArt: View {
 
     // MARK: 文件卡片
 
-    private func card(_ s: CGFloat) -> some View {
+    func card(_ s: CGFloat) -> some View {
         let w = 430 * s, h = 540 * s, fold = simplified ? 0 : 108 * s
         let paper = theme.isBeach ? Color(nsColor: NSColor(hex: 0xE6E2D9)) : Color.white
         let converted = color(colors.brand)
@@ -89,8 +89,8 @@ struct AppIconArt: View {
             outline.fill(paper)
             // 下半已经转换成主题色，上缘是一道波浪：表示“正在变”
             CardLayer.converted
-                .fill(LinearGradient(colors: [converted.opacity(0.92), converted],
-                                     startPoint: .top, endPoint: .bottom))
+                .fill(LinearGradient(colors: [color(colors.glassBottom), converted, converted],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
                 .clipShape(outline)
             if !simplified {
                 // 上半是原内容：几行文字
@@ -118,14 +118,12 @@ struct AppIconArt: View {
     @ViewBuilder
     private func presser(_ s: CGFloat) -> some View {
         if theme.isBeach {
-            BTHandprint.Artwork(seed: 23, mirrored: false, gravity: .degrees(-18))
+            BTHandprint(seed: 23, mirrored: false, gravity: .degrees(-18))
                 .frame(width: 270 * s, height: 430 * s)
                 .rotationEffect(.degrees(-18))
                 .position(x: 640 * s, y: 640 * s)
-        } else if let paw = PawAssets.open {
-            Image(nsImage: paw)
-                .resizable()
-                .interpolation(.high)
+        } else {
+            ThemePaw(theme: theme)
                 .frame(width: (simplified ? 450 : 390) * s, height: (simplified ? 450 : 390) * s)
                 .rotationEffect(.degrees(-24))
                 .shadow(color: .black.opacity(0.28), radius: 14 * s, y: 8 * s)

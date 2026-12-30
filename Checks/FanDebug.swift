@@ -300,55 +300,83 @@ enum FanDebug {
         model.highlighted = nil
         model.updatePointer(model.center)
         expect(model.pawPhase == .idle && model.pointerAngle == nil, "回中心 → 爪子收回")
+        for i in 0..<32 {
+            model.updatePointer(model.petalCenter(i % model.items.count))
+            model.highlighted = i % model.items.count
+        }
+        model.updatePointer(model.center)
+        await delay(0.26)
+        expect(model.pawPhase == .idle && model.pointerAngle == nil, "快速切换目标后过期的合拢动作不能复活")
+
+        // 36 个转角 × 两只手。指尖应分开且朝上，掌根下方只剩零星滴痕。
+        let correct = (0..<72).allSatisfy { n in
+            guard let hand = HandprintCache.image(seed: UInt64(n + 3), mirrored: n >= 36,
+                gravity: .degrees(Double((n % 36) * 10)), size: CGSize(width: 80, height: 120)),
+                let bytes = hand.dataProvider?.data else { return false }
+            let data = bytes as Data
+            func area(_ y: Range<Int>) -> Int {
+                y.reduce(0) { sum, row in
+                    sum + stride(from: row * hand.bytesPerRow + 3, to: (row + 1) * hand.bytesPerRow, by: 4)
+                        .filter { data[$0] > 128 }.count
+                }
+            }
+            return hand.width == 160 && hand.height == 240 && area(28..<76) > area(196..<240) * 2
+        }
+        expect(correct, "72 种掌印方向、尺寸及指尖位置正确")
 
         return expect.finish()
     }
 
     // MARK: - 主题切换探针
-    static func theme() -> Int32 {
-        var averages: [(FanTheme, (Double, Double, Double))] = []
+    /// 通过真实的分段控件换色。曾经把整个设置页重新创建，切一次就跳回“操作”。
+    static func theme() async -> Int32 {
         let restore = ProbeFixtures.snapshot(["totori.theme"])
         defer { restore() }
+        let report = ProbeReport(title: "外观")
+        let categories = SettingsPresentation.categories
+        let themes = FanTheme.allCases
+        let view = NSHostingView(rootView: SettingsView(window: SettingsWindow()).followsTheme())
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 600, height: 640),
+                            styleMask: [.borderless], backing: .buffered, defer: false)
+        panel.contentView = view
+        panel.ignoresMouseEvents = true
+        panel.alphaValue = 0
+        panel.orderBack(nil)
+        defer { panel.orderOut(nil) }
 
-        for theme in FanTheme.allCases {
-            UserDefaults.standard.set(theme.rawValue, forKey: "totori.theme")
-            let renderer = ImageRenderer(content:
-                ThemeSwatch()
-                    .padding(20)
-                    .background(Palette.surface)
-            )
-            renderer.scale = 1
-            guard let cg = renderer.cgImage else { continue }
-            averages.append((theme, averageColor(of: cg)))
+        func control(_ count: Int, in root: NSView) -> NSSegmentedControl? {
+            if let item = root as? NSSegmentedControl, item.segmentCount == count { return item }
+            for child in root.subviews {
+                if let result = control(count, in: child) { return result }
+            }
+            return nil
         }
-
-        print("== 主题探针 ==")
-        for (theme, rgb) in averages {
-            print(String(format: "  %-6@ 平均色 rgb(%.3f, %.3f, %.3f)",
-                         theme.title as NSString, rgb.0, rgb.1, rgb.2))
+        func select(_ count: Int, _ index: Int) async -> Bool {
+            view.layoutSubtreeIfNeeded()
+            guard let item = control(count, in: view) else { return false }
+            item.selectedSegment = index
+            guard item.sendAction(item.action, to: item.target) else { return false }
+            await delay(0.15)
+            view.layoutSubtreeIfNeeded()
+            return true
         }
-
-        var ok = averages.count == FanTheme.allCases.count
-        for i in 0..<max(0, averages.count - 1) {
-            let a = averages[i].1, b = averages[i + 1].1
-            let diff = abs(a.0 - b.0) + abs(a.1 - b.1) + abs(a.2 - b.2)
-            if diff < 0.004 { ok = false }
+        await delay(0.1)
+        guard let tab = categories.firstIndex(of: .appearance), await select(categories.count, tab) else {
+            print("FAIL 无法进入外观设置")
+            return 1
         }
-        print(ok ? "结果：三个主题渲染结果不同 ✅" : "结果：主题切换没有视觉差异 ❌")
-        return ok ? 0 : 1
-    }
-
-    private static func averageColor(of image: CGImage) -> (Double, Double, Double) {
-        var pixel = [UInt8](repeating: 0, count: 4)
-        guard let context = CGContext(data: &pixel, width: 1, height: 1,
-                                      bitsPerComponent: 8, bytesPerRow: 4,
-                                      space: CGColorSpaceCreateDeviceRGB(),
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
-            return (0, 0, 0)
+        var artwork = Set<Data>()
+        for (index, theme) in themes.enumerated() {
+            let changed = await select(themes.count, index)
+            report(changed && FanTheme.current == theme && control(categories.count, in: view)?.selectedSegment == tab,
+                   "切换到\(theme.title)后仍在外观页")
+            for active in [false, true] {
+                let image = ImageRenderer(content: DropArtwork(theme: theme, active: active).frame(width: 240, height: 200))
+                if let bytes = image.cgImage?.dataProvider?.data { artwork.insert(bytes as Data) }
+            }
         }
-        context.interpolationQuality = .high
-        context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-        return (Double(pixel[0]) / 255, Double(pixel[1]) / 255, Double(pixel[2]) / 255)
+        report(artwork.count == themes.count * 2, "所有主题的静止和拖入图案各不相同")
+        return report.finish()
     }
 
     // MARK: - 资源探针
