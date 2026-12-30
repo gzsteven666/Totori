@@ -234,7 +234,7 @@ final class FileShelf {
     private func makePanel() -> ShelfPanel {
         let size = expandedSize
         let panel = ShelfPanel(overlay: size, shadow: true, transient: false)
-        panel.title = "Totori · 文件浮窗"
+        panel.title = AppIdentity.title("文件浮窗")
         panel.isMovableByWindowBackground = false   // 避免抢走文件拖出
 
         let container = ShelfContainer(frame: NSRect(origin: .zero, size: size))

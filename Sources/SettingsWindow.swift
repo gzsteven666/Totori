@@ -8,7 +8,7 @@ final class SettingsWindow: ObservableObject {
     @Published var category: SettingsCategory = .operation
     private static let panel = PanelKit()
     static func present() {
-        panel.show("Totori · 设置", width: 600, height: 640, content: SettingsView(window: SettingsWindow()))
+        panel.show(AppIdentity.title("设置"), width: 600, height: 640, content: SettingsView(window: SettingsWindow()))
     }
 }
 

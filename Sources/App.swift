@@ -1,5 +1,11 @@
 import SwiftUI
 
+enum AppIdentity {
+    static let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Forma"
+
+    static func title(_ section: String) -> String { "\(name) · \(section)" }
+}
+
 /// 菜单栏单色模板图：优先用设计交付的 menubar.png（20×18，系统着色）
 struct MenuBarGlyph: View {
     @State private var image: NSImage?
@@ -12,8 +18,8 @@ struct MenuBarGlyph: View {
                 Image(systemName: "arrow.triangle.2.circlepath")
             }
         }
-        .accessibilityLabel("Totori")
-        .help("Totori")
+        .accessibilityLabel(AppIdentity.name)
+        .help(AppIdentity.name)
         .task {
             guard let loaded = NSImage(named: "menubar") else { return }
             loaded.size = NSSize(width: 20, height: 18)
@@ -49,12 +55,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 }
 
-struct TotoriApp: App {
+struct FormaApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @StateObject private var model = AppModel()
 
     var body: some Scene {
-        WindowGroup("Totori", id: "main") {
+        WindowGroup(AppIdentity.name, id: "main") {
             ContentView(model: model)
         }
         .windowResizability(.contentMinSize)
@@ -127,7 +133,7 @@ struct ShowMainWindowButton: View {
         .keyboardShortcut("0", modifiers: .command)
     }
 
-    /// WindowGroup("Totori", id: "main") 生成的窗口：identifier 以 "main" 开头；
+    /// WindowGroup(AppIdentity.name, id: "main") 生成的窗口：identifier 以 "main" 开头；
     /// 万一系统版本的命名规则不同，再按标题兜底（工具窗口都是 NSPanel，标题也不同）
     static var existingMainWindow: NSWindow? {
         NSApp.windows.first { window in
@@ -136,7 +142,7 @@ struct ShowMainWindowButton: View {
     }
 
     static func matchesMainWindow(panel: Bool, id: String?, title: String) -> Bool {
-        !panel && (id?.hasPrefix("main") == true || title == "Totori")
+        !panel && (id?.hasPrefix("main") == true || title == AppIdentity.name)
     }
 }
 
@@ -216,7 +222,7 @@ struct MenuBarContent: View {
 
         Divider()
 
-        Button("退出 Totori") { NSApp.terminate(nil) }
+        Button("退出 \(AppIdentity.name)") { NSApp.terminate(nil) }
             .keyboardShortcut("q", modifiers: .command)
     }
 }

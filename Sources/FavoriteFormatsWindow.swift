@@ -7,7 +7,7 @@ enum FavoriteFormatsWindow {
     private static let panel = PanelKit()
     static func present() {
         panel.close()
-        panel.show("Totori · 常用格式花瓣", width: 640, height: 700, id: "totori.favorites", content: FavoriteFormatsView())
+        panel.show(AppIdentity.title("常用格式花瓣"), width: 640, height: 700, id: "totori.favorites", content: FavoriteFormatsView())
     }
 }
 
@@ -120,7 +120,7 @@ final class MoreFormatsWindow {
             self?.panel.close()
             ConversionRunner.shared.run(urls: urls, plan: .init(format: format, options: .fromDefaults()))
         })
-        panel.show("Totori · 更多格式", width: 450, height: 280, id: "totori.moreFormats", content: view)
+        panel.show(AppIdentity.title("更多格式"), width: 450, height: 280, id: "totori.moreFormats", content: view)
     }
 }
 

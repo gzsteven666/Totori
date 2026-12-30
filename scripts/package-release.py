@@ -29,7 +29,7 @@ def main():
     work, out = opts.runtime_work_dir.resolve(), opts.output_dir.resolve()
     out.mkdir(parents=True, exist_ok=True)
     version = plistlib.loads((repo / 'Resources/Info.plist').read_bytes())['CFBundleShortVersionString']
-    name = f'Totori-{version}-macOS-arm64'
+    name = f'Forma-{version}-macOS-arm64'
     folder = out / name
     if (folder.exists() and not opts.archive_only) or (out / f'{name}.zip').exists():
         raise RuntimeError('Output already exists; use a new output directory')
@@ -49,25 +49,25 @@ def main():
             run(['codesign', '--verify', '--deep', '--strict', mount / 'LibreOffice.app'])
             env = dict(os.environ, TOTORI_RUNTIME_DIR=str(work / 'runtime'),
                        TOTORI_LIBREOFFICE_APP=str(mount / 'LibreOffice.app'),
-                       TOTORI_OUTPUT_APP=str(folder / 'Totori.app'))
+                       TOTORI_OUTPUT_APP=str(folder / 'Forma.app'))
             run(['bash', repo / 'build.sh'], cwd=repo, env=env)
         finally:
             if mounted: run(['hdiutil', 'detach', mount])
-    run(['python3', repo / 'scripts/verify-release.py', folder / 'Totori.app',
+    run(['python3', repo / 'scripts/verify-release.py', folder / 'Forma.app',
          '--report', out / 'binary-audit.json'])
     shutil.copy2(repo / 'docs/INSTALL.zh.md', folder / '安装说明.md')
     shutil.copy2(repo / 'THIRD_PARTY_NOTICES.md', folder / 'THIRD_PARTY_NOTICES.md')
     run(['ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', folder, out / f'{name}.zip'])
-    source = out / 'Totori-third-party-sources.tar.gz'
+    source = out / 'Forma-third-party-sources.tar.gz'
     runtime_lock = json.loads((repo / 'scripts/runtime-lock.json').read_text())
     with tarfile.open(source, 'w:gz') as tf:
         for spec in runtime_lock.values():
             p = work / 'downloads' / spec['filename']
             if hashlib.sha256(p.read_bytes()).hexdigest() != spec['sha256']:
                 raise RuntimeError(f'Corresponding source checksum mismatch: {p.name}')
-            tf.add(p, arcname=f'Totori-third-party-sources/downloads/{p.name}')
+            tf.add(p, arcname=f'Forma-third-party-sources/downloads/{p.name}')
         for relative in ['scripts/build-runtime.py', 'scripts/runtime-lock.json', 'THIRD_PARTY_NOTICES.md']:
-            tf.add(repo / relative, arcname=f'Totori-third-party-sources/{relative}')
+            tf.add(repo / relative, arcname=f'Forma-third-party-sources/{relative}')
     sums = []
     for p in [out / f'{name}.zip', source]:
         sums.append(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}')

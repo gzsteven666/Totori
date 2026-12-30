@@ -43,4 +43,4 @@ runChecksIfRequested()
 
 // 旧版本（xiaoju 前缀）的设置带到新名字下，必须在任何界面读取偏好之前
 PreferencesMigration.runIfNeeded()
-TotoriApp.main()
+FormaApp.main()

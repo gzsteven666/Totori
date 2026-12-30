@@ -28,7 +28,7 @@ struct DropArtwork: View {
                     .offset(x: -4, y: -4)
                     .scaleEffect(pressed ? 0.95 : 1)
             } else {
-                AppIconArt(theme: theme).card(0.151)
+                card(0.151)
                     .rotationEffect(.degrees(pressed ? -3 : -9))
                     .offset(x: -9, y: -3)
                     .shadow(color: theme.ink.opacity(0.20), radius: 10, y: 7)
@@ -41,6 +41,74 @@ struct DropArtwork: View {
         }
         .frame(width: 132, height: 118)
         .animation(Palette.reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.88), value: active)
+    }
+
+    private func card(_ s: CGFloat) -> some View {
+        let w = 430 * s, h = 540 * s, fold = 108 * s
+        let converted = Palette.brandTone.light(theme)
+        let outline = CardLayer.paper(fold: fold, radius: 40 * s)
+        return ZStack(alignment: .topLeading) {
+            outline.fill(.white)
+            // 下半已经转换成主题色，上缘是一道波浪：表示“正在变”
+            CardLayer.converted
+                .fill(LinearGradient(colors: [Palette.glassBottomTone.light(theme), converted, converted],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+                .clipShape(outline)
+            // 上半是原内容：几行文字
+            VStack(alignment: .leading, spacing: 34 * s) {
+                ForEach([0.62, 0.78, 0.55], id: \.self) { fraction in
+                    Capsule().fill(Color.black.opacity(0.16))
+                        .frame(width: (w - 120 * s) * fraction, height: 26 * s)
+                }
+            }
+            .padding(.leading, 60 * s).padding(.top, 92 * s)
+            // 折角
+            CardLayer.corner(fold)
+                .fill(LinearGradient(colors: [Color.black.opacity(0.10), Color.black.opacity(0.22)],
+                                     startPoint: .topTrailing, endPoint: .bottomLeading))
+                .frame(width: w, height: h)
+        }
+        .frame(width: w, height: h)
+        .compositingGroup()
+        .shadow(color: .black.opacity(0.25), radius: 16 * s, y: 10 * s)
+    }
+}
+
+/// 文件卡片的三层都在同一矩形内绘制。
+private enum CardLayer: Shape {
+    case paper(fold: CGFloat, radius: CGFloat)
+    case corner(CGFloat)
+    case converted
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        switch self {
+        case .paper(let fold, let radius):
+            path.move(to: CGPoint(x: rect.minX + radius, y: rect.minY))
+            path.addLine(to: CGPoint(x: rect.maxX - fold, y: rect.minY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + fold))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - radius))
+            path.addQuadCurve(to: CGPoint(x: rect.maxX - radius, y: rect.maxY), control: CGPoint(x: rect.maxX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.minX + radius, y: rect.maxY))
+            path.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.maxY - radius), control: CGPoint(x: rect.minX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + radius))
+            path.addQuadCurve(to: CGPoint(x: rect.minX + radius, y: rect.minY), control: CGPoint(x: rect.minX, y: rect.minY))
+        case .corner(let size):
+            path.move(to: CGPoint(x: rect.maxX - size, y: rect.minY))
+            path.addLine(to: CGPoint(x: rect.maxX - size, y: rect.minY + size))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + size))
+        case .converted:
+            let y = rect.minY + rect.height * 0.5
+            let amplitude = rect.height * 0.04
+            path.move(to: CGPoint(x: rect.minX, y: y))
+            path.addCurve(to: CGPoint(x: rect.maxX, y: y),
+                          control1: CGPoint(x: rect.minX + rect.width * 0.33, y: y - amplitude * 2),
+                          control2: CGPoint(x: rect.minX + rect.width * 0.66, y: y + amplitude * 2))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        }
+        path.closeSubpath()
+        return path
     }
 }
 

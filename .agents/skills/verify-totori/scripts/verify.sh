@@ -23,11 +23,11 @@ root=$(cd "$root" && pwd -P)
 trap 'rm -rf -- "$root"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-export TOTORI_OUTPUT_APP="$root/Totori.app" TOTORI_CHECKS=1
+export TOTORI_OUTPUT_APP="$root/Forma.app" TOTORI_CHECKS=1
 unset TOTORI_RUNTIME_DIR TOTORI_LIBREOFFICE_APP
 ./build.sh
 codesign --verify --deep --strict "$TOTORI_OUTPUT_APP"
-bin="$TOTORI_OUTPUT_APP/Contents/MacOS/Totori"
+bin="$TOTORI_OUTPUT_APP/Contents/MacOS/Forma"
 export TOTORI_TEST_ROOT="$root" CFFIXED_USER_HOME="$root/home" HOME="$root/home" TMPDIR="$root/tmp"
 mkdir "$HOME" "$TMPDIR" "$root/input" "$root/out"
 cp Resources/menubar.png "$root/input/样本 A.png"

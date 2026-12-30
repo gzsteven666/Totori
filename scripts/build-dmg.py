@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""把一个已签名的 Totori.app 包装为拖入 Applications 的 DMG，不重编译或重签 App。"""
+"""把一个已签名的 Forma.app 包装为拖入 Applications 的 DMG，不重编译或重签 App。"""
 import argparse
 import hashlib
 from pathlib import Path
@@ -16,7 +16,7 @@ def run(args):
 
 def configure_volume(mount, settings):
     """校验镜像中的 App；Finder 窗口布局由镜像内的 .DS_Store 保存。"""
-    run(['/usr/bin/codesign', '--verify', '--deep', '--strict', Path(mount) / 'Totori.app'])
+    run(['/usr/bin/codesign', '--verify', '--deep', '--strict', Path(mount) / 'Forma.app'])
 
 
 def main():
@@ -27,7 +27,7 @@ def main():
     opts = parser.parse_args()
     app, out = opts.app.resolve(), opts.output_dir.resolve()
     info = plistlib.loads((app / 'Contents/Info.plist').read_bytes())
-    if info['CFBundleName'] != 'Totori': raise RuntimeError('Expected Totori.app')
+    if info['CFBundleName'] != 'Forma': raise RuntimeError('Expected Forma.app')
     run(['/usr/bin/codesign', '--verify', '--deep', '--strict', app])
     executable = app / 'Contents/MacOS' / info['CFBundleExecutable']
     architectures = subprocess.check_output(['/usr/bin/lipo', '-archs', str(executable)], text=True).split()
@@ -35,7 +35,7 @@ def main():
     before = hashlib.sha256(executable.read_bytes()).hexdigest()
     version = info['CFBundleShortVersionString']
     out.mkdir(parents=True, exist_ok=True)
-    image = out / f'Totori-{version}-macOS-arm64.dmg'
+    image = out / f'Forma-{version}-macOS-arm64.dmg'
     if image.exists(): raise RuntimeError(f'Output already exists: {image}')
     with tempfile.TemporaryDirectory(prefix='totori-dmg-') as tmp:
         temp = Path(tmp)
@@ -50,14 +50,14 @@ def main():
             'background': str(temp / 'background.png'),
             'window_rect': ((240, 200), (680, 520)),
             'grid_spacing': 80,
-            'icon_locations': {'Totori.app': (170, 200), 'Applications': (510, 200)},
+            'icon_locations': {'Forma.app': (170, 200), 'Applications': (510, 200)},
             'icon_size': 112, 'text_size': 14, 'label_pos': 'bottom',
             'default_view': 'icon-view', 'arrange_by': None,
             'show_toolbar': False, 'show_sidebar': False, 'show_pathbar': False,
             'show_status_bar': False, 'show_tab_view': False,
             'create_hook': configure_volume,
         }
-        dmgbuild.build_dmg(str(image), 'Totori', settings=settings)
+        dmgbuild.build_dmg(str(image), 'Forma', settings=settings)
     run(['/usr/bin/hdiutil', 'verify', image])
     if hashlib.sha256(executable.read_bytes()).hexdigest() != before:
         raise RuntimeError('Source App changed during packaging')

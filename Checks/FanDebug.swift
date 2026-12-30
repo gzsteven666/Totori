@@ -390,6 +390,17 @@ enum FanDebug {
             }
         }
         report(artwork.count == themes.count * 2, "所有主题的静止和拖入图案各不相同")
+        // 用 AppKit 窗口快照覆盖标题栏图标。单独的 ImageRenderer 可能遗漏色相失效。
+        var icons = Set<Data>()
+        for theme in themes {
+            let icon = NSHostingView(rootView: AppIconArt(theme: theme).frame(width: 44, height: 44))
+            panel.contentView = icon
+            icon.layoutSubtreeIfNeeded()
+            guard let rep = icon.bitmapImageRepForCachingDisplay(in: icon.bounds) else { continue }
+            icon.cacheDisplay(in: icon.bounds, to: rep)
+            if let data = rep.representation(using: .png, properties: [:]) { icons.insert(data) }
+        }
+        report(icons.count == themes.count, "五套主题的 F 图标在实际窗口中各有不同的反光")
         return report.finish()
     }
 
@@ -397,6 +408,10 @@ enum FanDebug {
     static func assets() -> Int32 {
         let check = ProbeReport(title: "资源")
         print("== 资源自检 ==")
+        let bundle = Bundle.main
+        check(bundle.bundleIdentifier == "com.local.totori", "改名后沿用原应用标识和偏好域")
+        check(AppIdentity.name == "Forma" && bundle.executableURL?.lastPathComponent == "Forma"
+              && bundle.infoDictionary?["CFBundleName"] as? String == "Forma", "窗口、应用和可执行文件共用 Forma 名称")
 
         let menubar = NSImage(named: "menubar")
         check(menubar != nil, "菜单栏模板图可加载")
@@ -409,7 +424,7 @@ enum FanDebug {
         }
 
         let iconPath = Bundle.main.bundlePath + "/Contents/Resources/AppIcon.icns"
-        check(FileManager.default.fileExists(atPath: iconPath), "AppIcon.icns 已进 bundle")
+        check(NSImage(contentsOfFile: iconPath)?.isValid == true, "能解码 AppIcon.icns")
         let plistIcon = Bundle.main.infoDictionary?["CFBundleIconFile"] as? String
         check(plistIcon == "AppIcon", "Info.plist CFBundleIconFile = \(plistIcon ?? "nil")")
 

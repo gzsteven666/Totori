@@ -1,9 +1,11 @@
 #!/bin/bash
-# 构建完成并验证后再替换 Totori.app；失败时保留可用版本。
+# 构建完成并验证后再替换 Forma.app；失败时保留可用版本。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-APP="${TOTORI_OUTPUT_APP:-$ROOT/Totori.app}"
+NAME="$(/usr/bin/plutil -extract CFBundleName raw "$ROOT/Resources/Info.plist")"
+EXECUTABLE="$(/usr/bin/plutil -extract CFBundleExecutable raw "$ROOT/Resources/Info.plist")"
+APP="${TOTORI_OUTPUT_APP:-$ROOT/$NAME.app}"
 RUNTIME="${TOTORI_RUNTIME_DIR:-}"
 LIBREOFFICE="${TOTORI_LIBREOFFICE_APP:-}"
 if { [ -n "$RUNTIME" ] && [ -z "$LIBREOFFICE" ]; } || { [ -z "$RUNTIME" ] && [ -n "$LIBREOFFICE" ]; }; then
@@ -34,8 +36,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 STAGE="$(mktemp -d "$ROOT/.totori-build.XXXXXX")"
-NEW_APP="$STAGE/Totori.app"
-BIN="$NEW_APP/Contents/MacOS/Totori"
+NEW_APP="$STAGE/$NAME.app"
+BIN="$NEW_APP/Contents/MacOS/$EXECUTABLE"
 SDK="$(xcrun --sdk macosx --show-sdk-path)"
 mkdir -p "$NEW_APP/Contents/MacOS" "$NEW_APP/Contents/Resources"
 
@@ -102,10 +104,10 @@ echo "==> 发布已验证的 App"
 if [ -e "$APP" ]; then
   mkdir -p "$ROOT/backups"
   BACKUP_DIR="$(mktemp -d "$ROOT/backups/build-$(date +%Y%m%d-%H%M%S).XXXXXX")"
-  PREVIOUS="$BACKUP_DIR/Totori.app"
+  PREVIOUS="$BACKUP_DIR/$NAME.app"
   mv "$APP" "$PREVIOUS"
 fi
 mv "$NEW_APP" "$APP"
 echo "==> 完成：$APP"
 if [ -n "$PREVIOUS" ]; then echo "    上一版本：$PREVIOUS"; fi
-echo "    自检：\"$APP/Contents/MacOS/Totori\" --selftest"
+echo "    自检：\"$APP/Contents/MacOS/$EXECUTABLE\" --selftest"

@@ -1,9 +1,9 @@
-# Totori
+# Forma
 
 一个本地自用的 macOS 文件格式转换器：菜单栏常驻，把文件拖进去，选个目标格式，转换完直接在访达里看。
 参考 [Tangerine](https://apps.apple.com/) 的交互形态，转换后端全部换成系统 API 与开源命令行工具，中文界面。
 
-- 版本：0.3.9 (30)；完整安装包见 Releases
+- 当前源码为 Forma 0.3.9（构建 31）。旧版安装包使用 Totori 名称，升级后沿用原有设置。
 - 构建：不需要 Xcode，只用 Command Line Tools（`swiftc` + 手工组装 `.app`）
 - 运行：Apple Silicon、macOS 13+；Releases 完整包内置 `ffmpeg`/`ffprobe`、`cwebp` 和 LibreOffice，无需 Homebrew。源码的普通开发构建使用本机工具。
 
@@ -54,9 +54,9 @@ Excel（`.xlsx` / `.xls`）转 PDF 时，主窗口提供“Excel 排版”：默
 文档转换使用 App 自带的 `fonts.conf` 查找 macOS 系统及用户字体，不依赖 Homebrew 的字体配置。缺少原字体时使用可用字体替代，字体外观和换行可能不同。
 
 ```bash
-./build.sh                       # 产出 Totori.app
-open "Totori.app"               # 启动（菜单栏出现图标，同时打开主窗口）
-"Totori.app/Contents/MacOS/Totori" --selftest   # 跑转换自检
+./build.sh                       # 产出 Forma.app
+open "Forma.app"               # 启动（菜单栏出现图标，同时打开主窗口）
+"Forma.app/Contents/MacOS/Forma" --selftest   # 跑转换自检
 ```
 
 `build.sh` 在临时目录编译、组装资源并验证签名，通过后才替换正式 App。优先使用已有本地签名身份，缺失时采用 ad-hoc；旧 App 留在 backups。编译或签名失败不删除旧版，构建锁阻止同时发布。
@@ -109,7 +109,7 @@ MP4、MOV、M4V、MKV、WebM 输入单个不超过 32 MiB，输出容器能内�
 
 ## 与原版 Tangerine 的差异
 
-| 项 | Tangerine | Totori |
+| 项 | Tangerine | Forma |
 | --- | --- | --- |
 | Office → PDF | 自带 JDK + Apache POI + PDFBox | 完整包内置 LibreOffice headless |
 | `.pages` 写入 | 自带 `PagesWriter.js`（IWA+Snappy+protobuf） | 未实现（见报告拉伸项） |

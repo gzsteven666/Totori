@@ -1,175 +1,37 @@
 import SwiftUI
 
-/// App 图标：小爪子按住一张正在转换的文件。
-///
-/// 按 macOS 图标网格绘制：1024 画布里 824 的圆角方块（四周留白、带投影），这样在访达和启动台里
-/// 和其他 App 一样大小。方块是主题色的凝胶；文件卡片上半是原来的内容（几行文字），
-/// 下半已经“变成”主题色，分界是一道波浪；爪子从右下按住卡片一角。
-/// 冥滩主题用焦油黑方块、骨白卡片、暗金色和白色手印。
-/// `simplified` 用于 16/32 像素：去掉文字线条、折角和气泡，只留卡片和爪子，小尺寸不糊。
+/// 图标包和窗口共用折面 F。色相旋转主要作用于折角处的彩色反光。
 struct AppIconArt: View {
-    var theme: FanTheme
-    var simplified = false
+    let theme: FanTheme
+    var artwork: NSImage? = Self.bundled
+    private static let bundled = Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
+        .flatMap(NSImage.init(contentsOf:))
+
+    private var tintAngle: Double {
+        switch theme {
+        case .forest: 0
+        case .haze: 27
+        case .aqua: 57
+        case .mint: -27
+        case .beach: -132
+        }
+    }
 
     var body: some View {
-        GeometryReader { geometry in
-            let s = min(geometry.size.width, geometry.size.height) / 1024
-            ZStack {
-                tile(s)
-                card(s)
-                    .rotationEffect(.degrees(-8))
-                    .position(x: 470 * s, y: 478 * s)
-                presser(s)
-            }
-            .frame(width: 1024 * s, height: 1024 * s)
-        }
-        .aspectRatio(1, contentMode: .fit)
-    }
-
-    // MARK: 方块
-
-    private func tile(_ s: CGFloat) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 185 * s, style: .continuous)
-        let top = theme.isBeach ? Color(nsColor: NSColor(hex: 0x24262A)) : Palette.glassTopTone.light(theme)
-        let bottom = theme.isBeach ? Color(nsColor: NSColor(hex: 0x0B0B0C)) : Palette.glassBottomTone.light(theme)
-        return ZStack {
-            shape.fill(LinearGradient(colors: [top, bottom], startPoint: .top, endPoint: .bottom))
-            // 凝胶的厚度：边缘一圈更浓的主题色（冥滩是一层淡淡的油膜色）
-            shape.strokeBorder(theme.isBeach
-                               ? AnyShapeStyle(LinearGradient(colors: [Color(red: 0.55, green: 0.45, blue: 0.75).opacity(0.35),
-                                                                       Color(red: 0.80, green: 0.66, blue: 0.40).opacity(0.25)],
-                                                              startPoint: .topLeading, endPoint: .bottomTrailing))
-                               : AnyShapeStyle(Palette.brandTone.light(theme).opacity(0.28)),
-                               lineWidth: 46 * s)
-                .blur(radius: 26 * s)
-                .clipShape(shape)
-            // 顶部柔光
-            Ellipse()
-                .fill(LinearGradient(colors: [Color.white.opacity(theme.isBeach ? 0.10 : 0.45), .clear],
-                                     startPoint: .top, endPoint: .bottom))
-                .frame(width: 640 * s, height: 300 * s)
-                .offset(y: -250 * s)
-                .clipShape(shape)
-            if !simplified && !theme.isBeach { bubbles(s).clipShape(shape) }
-            shape.strokeBorder(LinearGradient(colors: [Color.white.opacity(theme.isBeach ? 0.18 : 0.75),
-                                                       Color.white.opacity(0.05)],
-                                              startPoint: .top, endPoint: .bottom),
-                               lineWidth: 5 * s)
-        }
-        .frame(width: 824 * s, height: 824 * s)
-        .position(x: 512 * s, y: 512 * s)
-        .shadow(color: .black.opacity(0.28), radius: 18 * s, y: 12 * s)
-    }
-
-    /// 凝胶里零星的气泡，和花瓣同一套语言
-    private func bubbles(_ s: CGFloat) -> some View {
-        Canvas { context, size in
-            var random = SplitMix64(seed: 0x1C0)
-            for _ in 0..<22 {
-                let r = (5 + random.unit() * 12) * s
-                let x = random.unit() * size.width, y = random.unit() * size.height
-                let rect = CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)
-                context.fill(Path(ellipseIn: rect), with: .color(.white.opacity(0.35)))
-                context.stroke(Path(ellipseIn: rect), with: .color(Palette.brandTone.light(theme).opacity(0.25)), lineWidth: 1.2 * s)
-            }
-        }
-    }
-
-    // MARK: 文件卡片
-
-    func card(_ s: CGFloat) -> some View {
-        let w = 430 * s, h = 540 * s, fold = simplified ? 0 : 108 * s
-        let paper = theme.isBeach ? Color(nsColor: NSColor(hex: 0xE6E2D9)) : Color.white
-        let converted = theme.isBeach ? Color(nsColor: NSColor(hex: 0x866739)) : Palette.brandTone.light(theme)
-        let outline = CardLayer.paper(fold: fold, radius: 40 * s)
-        return ZStack(alignment: .topLeading) {
-            outline.fill(paper)
-            // 下半已经转换成主题色，上缘是一道波浪：表示“正在变”
-            CardLayer.converted
-                .fill(LinearGradient(colors: [Palette.glassBottomTone.light(theme), converted, converted],
-                                     startPoint: .topLeading, endPoint: .bottomTrailing))
-                .clipShape(outline)
-            if !simplified {
-                // 上半是原内容：几行文字
-                VStack(alignment: .leading, spacing: 34 * s) {
-                    ForEach([0.62, 0.78, 0.55], id: \.self) { fraction in
-                        Capsule().fill(Color.black.opacity(0.16))
-                            .frame(width: (w - 120 * s) * fraction, height: 26 * s)
-                    }
-                }
-                .padding(.leading, 60 * s).padding(.top, 92 * s)
-                // 折角
-                CardLayer.corner(fold)
-                    .fill(LinearGradient(colors: [Color.black.opacity(0.10), Color.black.opacity(0.22)],
-                                         startPoint: .topTrailing, endPoint: .bottomLeading))
-                    .frame(width: w, height: h)
-            }
-        }
-        .frame(width: w, height: h)
-        .compositingGroup()
-        .shadow(color: .black.opacity(0.25), radius: 16 * s, y: 10 * s)
-    }
-
-    // MARK: 按住卡片的手
-
-    @ViewBuilder
-    private func presser(_ s: CGFloat) -> some View {
-        if theme.isBeach {
-            BTHandprint()
-                .frame(width: 238 * s, height: 484 * s)
-                .position(x: 704 * s, y: 612 * s)
+        if let artwork {
+            Image(nsImage: artwork).resizable().interpolation(.high)
+                .aspectRatio(1, contentMode: .fit)
+                .hueRotation(.degrees(tintAngle))
+                .drawingGroup() // 让 AppKit 的窗口快照也保留主题色。
         } else {
-            ThemePaw(theme: theme)
-                .frame(width: (simplified ? 450 : 390) * s, height: (simplified ? 450 : 390) * s)
-                .rotationEffect(.degrees(-24))
-                .shadow(color: .black.opacity(0.28), radius: 14 * s, y: 8 * s)
-                // 收在方块以内，不伸出圆角边缘
-                .position(x: (simplified ? 665 : 670) * s, y: (simplified ? 665 : 670) * s)
+            Image(systemName: "f.square.fill").resizable().scaledToFit()
         }
-    }
-}
-
-/// 文件卡片的三层都在同一矩形内绘制。
-private enum CardLayer: Shape {
-    case paper(fold: CGFloat, radius: CGFloat)
-    case corner(CGFloat)
-    case converted
-
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        switch self {
-        case .paper(let fold, let radius):
-            path.move(to: CGPoint(x: rect.minX + radius, y: rect.minY))
-            path.addLine(to: CGPoint(x: rect.maxX - fold, y: rect.minY))
-            path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + fold))
-            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - radius))
-            path.addQuadCurve(to: CGPoint(x: rect.maxX - radius, y: rect.maxY), control: CGPoint(x: rect.maxX, y: rect.maxY))
-            path.addLine(to: CGPoint(x: rect.minX + radius, y: rect.maxY))
-            path.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.maxY - radius), control: CGPoint(x: rect.minX, y: rect.maxY))
-            path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + radius))
-            path.addQuadCurve(to: CGPoint(x: rect.minX + radius, y: rect.minY), control: CGPoint(x: rect.minX, y: rect.minY))
-        case .corner(let size):
-            path.move(to: CGPoint(x: rect.maxX - size, y: rect.minY))
-            path.addLine(to: CGPoint(x: rect.maxX - size, y: rect.minY + size))
-            path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + size))
-        case .converted:
-            let y = rect.minY + rect.height * 0.5
-            let amplitude = rect.height * 0.04
-            path.move(to: CGPoint(x: rect.minX, y: y))
-            path.addCurve(to: CGPoint(x: rect.maxX, y: y),
-                          control1: CGPoint(x: rect.minX + rect.width * 0.33, y: y - amplitude * 2),
-                          control2: CGPoint(x: rect.minX + rect.width * 0.66, y: y + amplitude * 2))
-            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-            path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-        }
-        path.closeSubpath()
-        return path
     }
 }
 
 /// 运行时图标跟随主题：系统弹窗、关于窗口里显示的 App 图标。
 /// 森林绿就是 App 包里的图标，交还给系统；其他主题渲染一张对应配色的图。
-/// （Totori 是菜单栏 App，不在程序坞里；访达里的图标来自 App 包，不随主题变。）
+/// （Forma 是菜单栏 App，不在程序坞里；访达里的图标来自 App 包，不随主题变。）
 @MainActor
 enum ThemedAppIcon {
     private static var cache: [FanTheme: NSImage] = [:]

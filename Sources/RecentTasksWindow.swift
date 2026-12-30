@@ -6,7 +6,7 @@ import SwiftUI
 enum RecentTasksWindow {
     private static let panel = PanelKit()
     static func present() {
-        panel.show("Totori · 最近任务", width: 760, height: 560, id: "totori.recentTasks", content: RecentTasksView(store: .shared))
+        panel.show(AppIdentity.title("最近任务"), width: 760, height: 560, id: "totori.recentTasks", content: RecentTasksView(store: .shared))
     }
 }
 

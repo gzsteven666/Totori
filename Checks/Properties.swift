@@ -883,9 +883,9 @@ enum Properties {
     static func interaction() {
         for panel in [true,false] {
             for id in [nil,"main","main-42","other"] {
-                for title in ["Totori","设置",""] {
+                for title in ["Forma", "Totori", "设置", ""] {
                     let matches = ShowMainWindowButton.matchesMainWindow(panel: panel, id: id, title: title)
-                    precondition(matches == (!panel && (id == "main" || id == "main-42" || title == "Totori")))
+                    precondition(matches == (!panel && (id == "main" || id == "main-42" || title == "Forma")))
                 }
             }
         }

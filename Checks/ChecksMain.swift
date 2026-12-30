@@ -69,23 +69,36 @@ private func runChecks() {
         benchmarkAvailableFormats()
         exit(0)
     }
-    // `--render-app-icon <目录>`：按 macOS 图标规格输出 AppIcon.iconset（森林绿），
-    // 再用 `iconutil -c icns` 打包；同时输出 themes.png，五个主题的图标并排预览
+    // 从仓库根目录运行 `--render-app-icon <目录>`，将母版适配到 macOS 图标网格。
     if let path = CommandLine.value(after: "--render-app-icon") {
         let directory = URL(fileURLWithPath: path)
         let set = directory.appendingPathComponent("AppIcon.iconset")
         try? FileManager.default.createDirectory(at: set, withIntermediateDirectories: true)
+        guard let source = NSImage(contentsOfFile: "Resources/Forma.png") else {
+            print("找不到 Resources/Forma.png")
+            exit(1)
+        }
+        func art(_ theme: FanTheme) -> some View {
+            // 1024 画布的圆角底板约占 824 像素，和系统图标对齐。
+            AppIconArt(theme: theme, artwork: source).scaleEffect(0.916)
+        }
         var ok = true
         for (name, pixels) in [("16x16", 16), ("16x16@2x", 32), ("32x32", 32), ("32x32@2x", 64),
                                ("128x128", 128), ("128x128@2x", 256), ("256x256", 256),
                                ("256x256@2x", 512), ("512x512", 512), ("512x512@2x", 1024)] {
-            // 32 像素及以下用简化版：小尺寸只留卡片和爪子
-            let art = AppIconArt(theme: .forest, simplified: pixels <= 32)
-            let icon = art.frame(width: CGFloat(pixels), height: CGFloat(pixels))
+            let icon = art(.forest).frame(width: CGFloat(pixels), height: CGFloat(pixels))
             ok = ok && ProbeFixtures.render(icon, to: set.appendingPathComponent("icon_\(name).png"), scale: 1)
         }
+        // 菜单栏模板使用单色轮廓，保留折痕和斜切笔画。按 20 × 18 点对齐。
+        guard let mark = Path("4 5 m 6.8 1.5 l 7.2 1 8 1 q 17 1 l 14 4.5 l 4.5 4.5 l 8 7.5 l 14.5 7.5 l 12 10.5 l 8 10.5 l 8 14 l 4 17 l h") else { exit(1) }
+        let template = mark.fill(.black).frame(width: 20, height: 18)
+        for (file, scale) in [("menubar.png", 1.0), ("menubar@2x.png", 2.0)] {
+            ok = ok && ProbeFixtures.render(template, to: directory.appendingPathComponent(file), scale: scale)
+        }
         let sheet = HStack(spacing: 24) {
-            ForEach(FanTheme.allCases) { theme in AppIconArt(theme: theme).frame(width: 256, height: 256) }
+            ForEach(FanTheme.allCases) { theme in
+                art(theme).frame(width: 256, height: 256)
+            }
         }.padding(24).background(Color(white: 0.9))
         let themes = ProbeFixtures.render(sheet, to: directory.appendingPathComponent("themes.png"))
         exit(ok && themes ? 0 : 1)

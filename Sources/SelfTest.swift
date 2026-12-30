@@ -19,7 +19,7 @@ final class SelfTest {
     static func run() -> Int32 { SelfTest().execute() }
 
     private func execute() -> Int32 {
-        print("== Totori 自检 ==\n工作目录：\(Self.root.path)\n")
+        print("== \(AppIdentity.name) 自检 ==\n工作目录：\(Self.root.path)\n")
         do { try fm.createDirectory(at: outDir, withIntermediateDirectories: true) }
         catch { print(error.localizedDescription); return 1 }
         prepareFixtures()

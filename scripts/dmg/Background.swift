@@ -16,9 +16,9 @@ let ink = NSColor(srgbRed: 0.16, green: 0.28, blue: 0.19, alpha: 1)
 let muted = NSColor(srgbRed: 0.36, green: 0.45, blue: 0.37, alpha: 1)
 NSColor(srgbRed: 0.94, green: 0.96, blue: 0.92, alpha: 1).setFill()
 NSRect(origin: .zero, size: size).fill()
-"安装 Totori".draw(at: NSPoint(x: 42, y: 326), withAttributes: [
+"安装 Forma".draw(at: NSPoint(x: 42, y: 326), withAttributes: [
     .font: NSFont.systemFont(ofSize: 25, weight: .semibold), .foregroundColor: ink])
-"将左侧的 Totori 拖入右侧 Applications 文件夹".draw(at: NSPoint(x: 42, y: 294), withAttributes: [
+"将左侧的 Forma 拖入右侧 Applications 文件夹".draw(at: NSPoint(x: 42, y: 294), withAttributes: [
     .font: NSFont.systemFont(ofSize: 14), .foregroundColor: muted])
 for x: CGFloat in [170, 510] {
     let rect = NSRect(x: x - 79, y: 120, width: 158, height: 158)
@@ -40,7 +40,7 @@ arrow.lineJoinStyle = .round
 arrow.lineWidth = 3.5
 NSColor(srgbRed: 0.36, green: 0.55, blue: 0.39, alpha: 0.85).setStroke()
 arrow.stroke()
-"复制完成后，从“应用程序”启动 Totori，再推出此磁盘。".draw(at: NSPoint(x: 42, y: 34), withAttributes: [
+"复制完成后，从“应用程序”启动 Forma，再推出此磁盘。".draw(at: NSPoint(x: 42, y: 34), withAttributes: [
     .font: NSFont.systemFont(ofSize: 12), .foregroundColor: muted])
 NSGraphicsContext.restoreGraphicsState()
 try rep.representation(using: NSBitmapImageRep.FileType.png, properties: [:])!.write(to: output)

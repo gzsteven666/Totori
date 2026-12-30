@@ -10,7 +10,7 @@ final class ComparisonWindow: NSObject, NSWindowDelegate {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 720),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
-        window.title = "Totori · 转换前后对比"
+        window.title = AppIdentity.title("转换前后对比")
         window.identifier = NSUserInterfaceItemIdentifier("totori.comparison")
         window.minSize = NSSize(width: 760, height: 520)
         window.isReleasedWhenClosed = false

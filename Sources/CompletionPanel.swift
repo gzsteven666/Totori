@@ -17,7 +17,7 @@ final class CompletionPanel {
                  symbol: String = "checkmark.circle.fill") {
         let content = CompletionView(message: message, outputs: outputs, detail: detail, comparisons: comparisons,
                                      retry: retry, symbol: symbol) { [weak self] in self?.panel.hide() }
-        panel.show("Totori · 操作结果", width: 520, height: 360, id: "totori.completion", content: content)
+        panel.show(AppIdentity.title("操作结果"), width: 520, height: 360, id: "totori.completion", content: content)
     }
 }
 

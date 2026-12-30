@@ -72,7 +72,7 @@ struct ContentView: View {
                 .padding(-4)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Totori").font(.system(size: Palette.TypeSize.title, weight: .semibold))
+                Text(AppIdentity.name).font(.system(size: Palette.TypeSize.title, weight: .semibold))
                     .foregroundStyle(Palette.textPrimary)
                 Text("本地文件转换").supportingText()
             }

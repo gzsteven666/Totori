@@ -141,7 +141,7 @@ enum Shell {
             // 禁止文档引擎在已签名的包内重写 Python 字节码缓存，保持搬移后签名有效。
             environment["PYTHONDONTWRITEBYTECODE"] = "1"
             guard let fonts = Bundle.main.url(forResource: "fonts", withExtension: "conf") else {
-                throw ConversionError.failed("文档引擎缺少字体配置，请重新安装 Totori")
+                throw ConversionError.failed("文档引擎缺少字体配置，请重新安装 \(AppIdentity.name)")
             }
             environment["FONTCONFIG_FILE"] = fonts.path
         }

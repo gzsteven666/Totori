@@ -19,7 +19,7 @@ jobs:
         run: swiftc --version
       - name: Build
         env:
-          TOTORI_OUTPUT_APP: ${{ runner.temp }}/Totori.app
+          TOTORI_OUTPUT_APP: ${{ runner.temp }}/Forma.app
         run: ./build.sh
 
       - name: Regression properties
@@ -38,13 +38,13 @@ jobs:
             || echo "::warning::LibreOffice 安装失败，本次自检会跳过文档转换用例"
       - name: Build
         env:
-          TOTORI_OUTPUT_APP: ${{ runner.temp }}/Totori.app
+          TOTORI_OUTPUT_APP: ${{ runner.temp }}/Forma.app
         run: ./build.sh
       - name: Self test
         run: |
           export PATH="/Applications/LibreOffice.app/Contents/MacOS:$PATH"
-          "$RUNNER_TEMP/Totori.app/Contents/MacOS/Totori" --selftest
+          "$RUNNER_TEMP/Forma.app/Contents/MacOS/Forma" --selftest
       - name: Document PDF probe
         run: |
           export PATH="/Applications/LibreOffice.app/Contents/MacOS:$PATH"
-          "$RUNNER_TEMP/Totori.app/Contents/MacOS/Totori" --probe-document-pdf
+          "$RUNNER_TEMP/Forma.app/Contents/MacOS/Forma" --probe-document-pdf
