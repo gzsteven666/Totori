@@ -207,6 +207,28 @@ enum Properties {
             }
         }
         try verifyTracks(input)
+        // 旧容器的两条音轨与两条同名外挂字幕。仅第二个文件重名也必须给全组换名。
+        let surround = root.appendingPathComponent("多声道.mkv")
+        let mix = try Shell.run(ffmpeg, ["-v","error","-i",input.path,"-map","0","-c","copy",
+            "-c:a:0","pcm_s16le","-ac:a:0","6",surround.path])
+        guard mix.status == 0 else { throw ConversionError.failed(mix.stderr) }
+        let occupied = root.appendingPathComponent("多声道.2.jpn.srt")
+        try Data([99]).write(to: occupied)
+        for (index, ext) in ["avi","wmv"].enumerated() {
+            let target = FormatCatalog.medias.first { $0.ext == ext }!
+            let file = try ConversionPlan(format: target, directory: root).write(surround)
+            guard file.lastPathComponent == "多声道 \(index + 2).\(ext)", try Data(contentsOf: occupied) == Data([99]) else {
+                throw ConversionError.failed("外挂字幕与视频没有共同避让同名文件")
+            }
+            let audio = try Shell.run(probe, ["-v","error","-select_streams","a","-show_entries",
+                "stream=channels","-of","csv=p=0",file.path], captureOutput: true)
+            precondition(audio.stdout.split(separator: "\n") == ["6","1"])
+            for suffix in ["1.eng.srt","2.jpn.srt"] {
+                let sidecar = file.deletingPathExtension().appendingPathExtension(suffix)
+                let text = try String(contentsOf: sidecar, encoding: .utf8)
+                precondition(text.contains("双语字幕") && text.contains("00:00:01,000 --> 00:00:03,000"))
+            }
+        }
         func timestamps(_ file: URL) throws -> [Int] {
             let data = try Shell.run(probe, ["-v", "error", "-select_streams", "v:0", "-show_entries",
                 "packet=pts", "-of", "csv=p=0", file.path], captureOutput: true)
@@ -299,8 +321,8 @@ enum Properties {
                     var info = Engine.MediaProbe()
                     info.inspected = true
                     info.videoCodec = codec
-                    info.audio = audio
-                    info.subtitles = ["subrip","ass"]
+                    info.audio = audio.map { Engine.AudioTrack(codec: $0) }
+                    info.subtitles = ["subrip","ass"].map { Engine.SubtitleTrack(codec: $0) }
                     let aac = audio.allSatisfy { $0 == "aac" }
                     let compatible = ext == "mkv" ? codec != "vp9" && audio.allSatisfy { ["flac","opus","aac"].contains($0) }
                         : ["mp4","mov"].contains(ext) && codec == "h264" && aac
@@ -312,7 +334,7 @@ enum Properties {
                                 : source != "webm" && ["mp4","mov","hevc"].contains(ext) && track == "aac"
                             precondition(plan.audio.contains(i) == keep)
                             var changed = info
-                            changed.audio[i] = "different"
+                            changed.audio[i].codec = "different"
                             precondition(info.matchesTracks(changed, copied: plan) != keep)
                         }
                     }
@@ -326,7 +348,7 @@ enum Properties {
                     saved.subtitles.removeLast()
                     precondition(!info.matchesTracks(saved, copied: Engine.CopyPlan()))
                     saved = info
-                    saved.audio.append("aac")
+                    saved.audio.append(Engine.AudioTrack(codec: "aac"))
                     precondition(!info.matchesTracks(saved, copied: all))
                     saved = info
                     saved.width = 128
@@ -580,11 +602,42 @@ enum Properties {
                     let data = try JSONSerialization.data(withJSONObject: ["streams":streams])
                     let info = Engine.parseProbe(json: String(decoding: data, as: UTF8.self))
                     precondition(info.width == 1920 && info.height == 1080)
-                    precondition(info.subtitles == subs.prefix(n).compactMap { $0["codec_name"] })
+                    precondition(info.subtitles.map(\.codec) == subs.prefix(n).compactMap { $0["codec_name"] })
                 }
             }
         }
-        print("PASS probe stream order")
+        let codecs = ["ass","webvtt","mov_text","hdmv_pgs_subtitle","dvd_subtitle","unknown"]
+        for tag in ["eng", "en", "und", "../", "a.b", " 中", "eng/../../a", ""] {
+            let tracks = codecs.map { ["codec_type":"subtitle", "codec_name":$0, "tags":["language":tag]] as [String:Any] }
+            let raw = try JSONSerialization.data(withJSONObject: ["streams":tracks])
+            let info = Engine.parseProbe(json: String(decoding: raw, as: UTF8.self))
+            for ext in ["avi","wmv"] {
+                let prefix = tag == "eng" || tag == "en" ? tag + "." : ""
+                let plan = try info.subtitleMapping(ext)
+                let types = ["ass","vtt","srt","sup","mks","mks"]
+                precondition(plan.suffixes == types.indices.map { "\($0 + 1).\(prefix)\(types[$0])" })
+                precondition(plan.files.map(\.codec) == ["copy","copy","srt","copy","copy","copy"])
+                var saved = info
+                saved.subtitles = []
+                let copy = Engine.CopyPlan()
+                precondition(info.matchesTracks(saved, copied: copy, subtitles: plan))
+            }
+        }
+        for ext in ["avi","wmv"] {
+            for channels in [1,2,6,8] {
+                for (fmt, pcm) in [("s16","pcm_s16le"),("fltp","pcm_f32le"),("s32","pcm_s24le"),("dbl","pcm_f64le")] {
+                    let track = Engine.parseProbe(json: """
+                    {"streams":[{"codec_type":"audio","channels":\(channels),"sample_fmt":"\(fmt)","bits_per_raw_sample":"24"}]}
+                    """)
+                    let args = Engine.videoArguments(for: ext, audio: track.audio)
+                    precondition(args.contains(pcm) == (channels > 2))
+                    var damaged = track
+                    damaged.audio[0].channels = channels == 1 ? 2 : 1
+                    precondition(!track.matchesTracks(damaged, copied: Engine.CopyPlan()))
+                }
+            }
+        }
+        print("PASS probe stream order and legacy track plans")
     }
 
     static func pages(_ root: URL) throws {
@@ -624,7 +677,7 @@ enum Properties {
     static func media() {
         for format in FormatCatalog.medias {
             let args = Engine.streamMapping(for: format.ext)
-            let multi = ["mp4","hevc","mov","prores","mkv","webm"].contains(format.ext)
+            let multi = ["mp4","hevc","mov","prores","mkv","webm","avi","wmv"].contains(format.ext)
             precondition(args.contains("0:a?") == multi)
             if ["jpg","png"].contains(format.ext) { precondition(args == ["-map","0:V:0"]) }
         }

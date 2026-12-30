@@ -18,35 +18,39 @@ enum TrimExport {
         let container = ext == "m4v" ? "mp4" : ext
         let multi = !isAudioOnly && Engine.multiTrackContainers.contains(container)
         let info = multi ? try Engine.probeMedia(url, timeout: 30) : nil
+        let subtitles = try info?.subtitleMapping(container) ?? Engine.SubtitlePlan()
         var input = ["-i", url.path]
         if let info, info.videoCodec == "av1", info.useHardwareDecode(for: container) {
             input = ["-hwaccel", "auto"] + input
         }
-        var output = ["-t", durationText]
+        var timing = ["-t", durationText]
+        var output = [String]()
         if let info {
-            output += Engine.streamMapping(for: container) + (try info.subtitleMapping(container))
+            output += Engine.streamMapping(for: container) + subtitles.embedded
             if !info.subtitles.isEmpty {
                 // 只裁字幕包的时间，不改正文。去掉片段前已结束的字幕，求余下事件与片段的交集。
                 let filter = #"noise=amount=0:drop=lte(pts+duration\,0),setts=pts=max(0\,PTS):dts=max(0\,DTS)"#
                     + #":duration=max(0\,min(PTS+DURATION\,\#(durationText)/TB)-max(0\,PTS))"#
-                output += ["-bsf:s", filter]
+                timing += ["-bsf:s", filter]
             }
         }
+        output += subtitles.files.isEmpty ? timing : ["-t", durationText]
         output += isAudioOnly ? ["-vn"] + Engine.audioArguments(for: ext, trimming: true)
-                              : Engine.videoArguments(for: ext, trimming: true)
+                              : Engine.videoArguments(for: ext, trimming: true, audio: info?.audio ?? [])
         let failure = "导出失败：\(ext.uppercased()) 容器无法用当前编码器写出"
 
-        return try Engine.export(url, suffix: "-截取") { destination in
-            func encode(_ source: [String]) throws -> Double {
-                let result = try Engine.encode(ffmpeg, ["-nostdin", "-y"] + source + output,
-                                               to: destination, duration: wanted)
+        return try Engine.export(url, suffix: "-截取", companions: subtitles.suffixes) { destination in
+            func encode(_ source: [String], outputSeek: [String] = []) throws -> Double {
+                let result = try Engine.encode(ffmpeg, ["-nostdin", "-y"] + source + outputSeek + output,
+                                               to: destination, duration: wanted, subtitles: subtitles,
+                                               timing: outputSeek + timing)
                 guard result.status == 0 else {
                     let reason = result.stderr.isEmpty ? "ffmpeg 退出码 \(result.status)" : String(result.stderr.suffix(240))
                     throw ConversionError.failed("\(failure)（\(reason)）")
                 }
                 guard let info else { return duration(destination) }
                 let saved = try Engine.probeMedia(destination, timeout: 30)
-                guard info.matchesTracks(saved, copied: Engine.CopyPlan()) else {
+                guard info.matchesTracks(saved, copied: Engine.CopyPlan(), subtitles: subtitles) else {
                     throw ConversionError.failed("修剪后轨道不完整，已停止导出")
                 }
                 return saved.duration
@@ -56,7 +60,7 @@ enum TrimExport {
             // 长 GOP 的输入定位有偏差时，用输出定位重试一次。
             if abs(actual - wanted) > 0.12 {
                 try? FileManager.default.removeItem(at: destination)
-                actual = try encode(input + seek)
+                actual = try encode(input, outputSeek: seek)
             }
             guard Engine.fileSize(destination) > 1024 else { throw ConversionError.failed(failure) }
             guard actual > 0.05 else {

@@ -8,7 +8,7 @@ extension Engine {
     /// ffmpeg 连续这么多秒没有推进输出时间，就判定卡死并中止。
     static let mediaStallTimeout: TimeInterval = 120
 
-    func convertMedia() throws {
+    func convertMedia() throws -> [String] {
         guard let ffmpeg = Shell.which("ffmpeg") else {
             throw ConversionError.toolMissing("需要 ffmpeg（brew install ffmpeg）")
         }
@@ -23,7 +23,7 @@ extension Engine {
         } else { info = try Self.probeMedia(source) }
         let container = format.outputExtension
         let multi = Self.multiTrackContainers.contains(container)
-        let subtitles = multi ? try info.subtitleMapping(container) : []
+        let subtitles = multi ? try info.subtitleMapping(container) : SubtitlePlan()
         let duration = info.duration
         progress(0.02)
 
@@ -34,7 +34,7 @@ extension Engine {
         args += Self.streamMapping(for: format.ext)
 
         // GIF 动图转视频：H.264/HEVC/VP9 要求宽高为偶数、4:2:0 采样；透明处会变成黑底
-        if ext == "gif", multi {
+        if ext == "gif", multi, !Self.externalSubtitleContainers.contains(container) {
             args += ["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p"]
         }
 
@@ -65,7 +65,7 @@ extension Engine {
             // 随包的精简版 ffmpeg 没有 PNG 编码器，所以先存一张 RGB 无损 TIFF（ImageIO 读不了 ffmpeg 默认的 YCbCr TIFF），再转成目标格式。
             args += ["-vf", "thumbnail=n=60", "-frames:v", "1", "-update", "1", "-c:v", "tiff", "-pix_fmt", "rgb24"]
         case "avi", "wmv", "webm":
-            args += Self.videoArguments(for: format.ext)
+            args += Self.videoArguments(for: format.ext, audio: info.audio)
         case "gif":
             args += ["-vf", "fps=12,scale=480:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse",
                      "-loop", "0"]
@@ -79,21 +79,22 @@ extension Engine {
         let frame = destination.deletingLastPathComponent().appendingPathComponent("frame-\(UUID().uuidString).tiff")
         let output = isCover ? frame : destination
         defer { if isCover { try? FileManager.default.removeItem(at: frame) } }
-        let result = try Self.runMedia(args + subtitles, cleanup: { try? FileManager.default.removeItem(at: output) }) {
+        let result = try Self.runMedia(args + subtitles.embedded, cleanup: { try? FileManager.default.removeItem(at: output) }) {
             try Self.encode(ffmpeg, $0, to: output, duration: duration,
-                       preserveTiming: container == "mkv" && !copy.video, progress: progress)
+                       preserveTiming: container == "mkv" && !copy.video, subtitles: subtitles, progress: progress)
         }
         guard result.status == 0, FileManager.default.fileExists(atPath: output.path) else {
             throw ConversionError.failed(Self.mediaError(result.stderr, isCover: isCover))
         }
         if multi {
             let saved = try Self.probeMedia(output)
-            guard info.matchesTracks(saved, copied: copy) else {
+            guard info.matchesTracks(saved, copied: copy, subtitles: subtitles) else {
                 throw ConversionError.failed("输出轨道校验失败，未发布文件。请尝试 MKV 或检查源文件")
             }
         }
         if isCover { try Self.writeCoverFrame(frame, to: destination) }
         progress(1.0)
+        return subtitles.suffixes
     }
 
     /// 容器声明的帧率不能区分轻微时钟漂移与真正的帧间停顿。只在 MKV 画面重编码时
@@ -136,8 +137,15 @@ extension Engine {
 
     /// 转码和修剪共用空闲超时，处理中的长视频没有固定时限。
     static func encode(_ ffmpeg: String, _ args: [String], to output: URL, duration: Double,
-                       preserveTiming: Bool = false, progress: @escaping (Double) -> Void = { _ in }) throws -> Shell.Result {
-        let command = args + ["-progress", "pipe:1", "-nostats", output.path]
+                       preserveTiming: Bool = false, subtitles: SubtitlePlan = SubtitlePlan(), timing: [String] = [],
+                       progress: @escaping (Double) -> Void = { _ in }) throws -> Shell.Result {
+        var command = args + ["-progress", "pipe:1", "-nostats", output.path]
+        // 同一次解复用，输出选项按文件生效。字幕沿用与主视频相同的输出定位和裁剪区间。
+        for (i, file) in subtitles.files.enumerated() {
+            command += ["-map", "0:s:\(i)", "-c:s", file.codec] + timing
+            if file.suffix.hasSuffix("mks") { command += ["-f", "matroska"] }
+            command.append(output.deletingPathExtension().appendingPathExtension(file.suffix).path)
+        }
         var last: Int64?
         var adjusted = false
         let result = try Shell.run(ffmpeg, command, captureOutput: false, idleTimeout: mediaStallTimeout,
@@ -156,6 +164,12 @@ extension Engine {
         if result.timedOut {
             throw ConversionError.failed("转码已 \(Int(mediaStallTimeout)) 秒没有进展，疑似卡住，已中止")
         }
+        if result.status == 0 {
+            for file in subtitles.files {
+                let url = output.deletingPathExtension().appendingPathExtension(file.suffix)
+                guard fileSize(url) > 0 else { throw ConversionError.failed("字幕未写出，请改用 MKV") }
+            }
+        }
         if preserveTiming && adjusted && result.status == 0 {
             throw ConversionError.failed("无法保留原视频帧时间，已停止导出")
         }
@@ -163,33 +177,36 @@ extension Engine {
     }
 
     /// 按输出容器挑编码器：以前一律 H264/AAC 再套 .mp3/.wav/.webm，产物是空文件
-    static func videoArguments(for ext: String, trimming: Bool = false, crf: Int = 22) -> [String] {
+    static func videoArguments(for ext: String, trimming: Bool = false, crf: Int = 22, audio: [AudioTrack] = []) -> [String] {
         switch ext {
         case "webm":
             return ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-row-mt", "1",
                     "-c:a", "libopus", "-b:a", "128k"]
-        case "wmv":
-            return ["-c:v", "wmv2", "-b:v", trimming ? "3M" : "4M",
-                    "-c:a", "wmav2", "-b:a", trimming ? "160k" : "192k"]
-        case "avi":
-            return ["-c:v", "mpeg4", "-qscale:v", "4", "-c:a", "libmp3lame", "-b:a", "192k"]
+        case "avi", "wmv":
+            let avi = ext == "avi"
+            var args = avi ? ["-c:v", "mpeg4", "-qscale:v", "4"] : ["-c:v", "wmv2", "-b:v", trimming ? "3M" : "4M"]
+            for (i, track) in audio.enumerated() {
+                // MP3 会混成立体声，WMA2 则直接拒绝。仅为环绕声切换到匹配源精度的 PCM。
+                args += track.channels > 2 ? ["-c:a:\(i)", track.pcm]
+                    : ["-c:a:\(i)", avi ? "libmp3lame" : "wmav2", "-b:a:\(i)", !avi && trimming ? "160k" : "192k"]
+            }
+            return args
         default:
             let video = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "\(crf)"]
             return video + (trimming ? ["-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart"] : [])
         }
     }
 
-    static let multiTrackContainers: Set<String> = ["mp4", "mov", "mkv", "webm"]
+    static let externalSubtitleContainers: Set<String> = ["avi", "wmv"]
+    static let multiTrackContainers = externalSubtitleContainers.union(["mp4", "mov", "mkv", "webm"])
 
     static func streamMapping(for ext: String) -> [String] {
         switch ext {
-        case "mp4", "hevc", "mov", "prores", "mkv", "webm":
+        case "mp4", "hevc", "mov", "prores", "mkv", "webm", "avi", "wmv":
             // 保留输入标志。省略 disposition 时 FFmpeg 会给没有默认轨的多轨文件自动指定第一轨。
             return ["-map", "0:V:0?", "-map", "0:a?", "-disposition:a", "+0", "-disposition:s", "+0"]
         case "png", "jpg":
             return ["-map", "0:V:0"]
-        case "avi", "wmv":
-            return ["-map", "0:V:0?", "-map", "0:a:0?"]
         default:
             return []   // gif 与纯音频输出沿用 ffmpeg 的默认选流
         }
@@ -261,6 +278,23 @@ extension Engine {
         }
     }
 
+    struct AudioTrack: Equatable {
+        var codec: String
+        var channels = 0
+        var pcm = "pcm_s32le"
+    }
+
+    struct SubtitleTrack: Equatable {
+        let codec: String
+        var language = ""
+    }
+
+    struct SubtitlePlan {
+        var embedded = [String]()
+        var files = [(suffix: String, codec: String)]()
+        var suffixes: [String] { files.map(\.suffix) }
+    }
+
     /// ffprobe 读到的源文件信息；读不到的字段保持 nil / 0，调用方各自回退。
     struct MediaProbe: Equatable {
         var duration: Double = 0
@@ -275,16 +309,34 @@ extension Engine {
         var videoCodec: String?
         var pixelFormat: String?
         var progressive = false
-        var audio: [String] = []
-        var subtitles: [String] = []
+        var audio: [AudioTrack] = []
+        var subtitles: [SubtitleTrack] = []
 
-        func subtitleMapping(_ container: String) throws -> [String] {
+        func subtitleMapping(_ container: String) throws -> SubtitlePlan {
             guard inspected else { throw ConversionError.failed("无法检查源文件轨道，请检查 ffprobe 或源文件") }
-            let args = Engine.subtitleArguments(container: container, codecs: subtitles)
+            if Engine.externalSubtitleContainers.contains(container) {
+                var plan = SubtitlePlan()
+                for (i, track) in subtitles.enumerated() {
+                    let ext: String
+                    switch track.codec {
+                    case "subrip", "srt", "mov_text", "text": ext = "srt"
+                    case "ass", "ssa": ext = "ass"
+                    case "webvtt": ext = "vtt"
+                    case "hdmv_pgs_subtitle": ext = "sup"
+                    default: ext = "mks"  // 位图等字幕用 Matroska 单轨文件保存，无法封装时中止。
+                    }
+                    let language = track.language.isEmpty ? "" : track.language + "."
+                    let suffix = subtitles.count == 1 ? ext : "\(i + 1).\(language)\(ext)"
+                    let codec = ["mov_text", "text"].contains(track.codec) ? "srt" : "copy"
+                    plan.files.append((suffix, codec))
+                }
+                return plan
+            }
+            let args = Engine.subtitleArguments(container: container, codecs: subtitles.map(\.codec))
             guard args.count == subtitles.count * 4 else {
                 throw ConversionError.unsupported("目标容器无法保留全部字幕，请改用 MKV")
             }
-            return args
+            return SubtitlePlan(embedded: args)
         }
 
         func copyPlan(from source: String, to ext: String, options: CompressionOptions) -> CopyPlan {
@@ -292,15 +344,16 @@ extension Engine {
             let movie = ["mp4", "mov", "m4v", "mkv"].contains(source)
             guard inspected, options.preset == nil, movie || (mkv && source == "webm"),
                   ["mp4", "mov", "hevc", "mkv"].contains(ext) else { return CopyPlan() }
-            func compatible(_ codec: String) -> Bool {
-                codec == "aac" || (mkv && ["ac3","eac3","mp3","flac","opus","alac"].contains(codec))
+            func compatible(_ track: AudioTrack) -> Bool {
+                let codec = track.codec
+                return codec == "aac" || (mkv && ["ac3","eac3","mp3","flac","opus","alac"].contains(codec))
             }
             // 换封装维持原条件。重编码画面时逐轨选音频，避免一条不兼容音轨触发整组转码。
             let video = movie && source != ext && ext != "hevc" && audio.allSatisfy(compatible)
                 && (videoCodec == "h264" || (mkv && videoCodec == "hevc"))
             let pcm = ["pcm_u8", "pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_f32le", "pcm_f64le",
                        "pcm_s16be", "pcm_s24be", "pcm_s32be"]
-            let indices = audio.indices.filter { compatible(audio[$0]) || (mkv && pcm.contains(audio[$0])) }
+            let indices = audio.indices.filter { compatible(audio[$0]) || (mkv && pcm.contains(audio[$0].codec)) }
             return CopyPlan(video: video, audio: IndexSet(indices))
         }
 
@@ -313,10 +366,14 @@ extension Engine {
             return videoCodec == "hevc" || (videoCodec == "h264" && (height ?? 0) >= 1080)
         }
 
-        func matchesTracks(_ saved: MediaProbe, copied: CopyPlan) -> Bool {
-            guard saved.inspected, saved.audio.count == audio.count, saved.subtitles.count == subtitles.count,
+        func matchesTracks(_ saved: MediaProbe, copied: CopyPlan, subtitles plan: SubtitlePlan = SubtitlePlan()) -> Bool {
+            guard saved.inspected, saved.audio.count == audio.count,
+                  saved.subtitles.count + plan.files.count == subtitles.count,
                   (videoCodec == nil) == (saved.videoCodec == nil) else { return false }
-            guard copied.audio.allSatisfy({ saved.audio[$0] == audio[$0] }) else { return false }
+            for (i, track) in audio.enumerated() {
+                if track.channels > 0 && saved.audio[i].channels != track.channels { return false }
+                if copied.audio.contains(i) && saved.audio[i].codec != track.codec { return false }
+            }
             return !copied.video || (saved.videoCodec == videoCodec && saved.width == width && saved.height == height)
         }
     }
@@ -326,8 +383,8 @@ extension Engine {
         do {
             let result = try Shell.run(ffprobe, [
                 "-v", "error",
-                "-show_entries", "stream=codec_type,codec_name,pix_fmt,field_order,width,height,r_frame_rate,bit_rate,duration:" +
-                    "stream_tags=rotate:stream_side_data=rotation:" +
+                "-show_entries", "stream=codec_type,codec_name,pix_fmt,field_order,width,height,r_frame_rate,bit_rate,duration," +
+                    "channels,sample_fmt,bits_per_raw_sample:stream_tags=rotate,language:stream_side_data=rotation:" +
                     "stream_disposition=attached_pic,timed_thumbnails,still_image:format=duration",
                 "-of", "json", url.path,
             ], captureOutput: true, timeout: timeout)
@@ -355,12 +412,26 @@ extension Engine {
         probe.streamDuration = streams.compactMap { number($0["duration"]) }
             .filter { $0.isFinite && $0 > 0 && $0 < Double(Int.max / 2) }.max()
         probe.inspected = true
-        func codecs(_ type: String) -> [String] {
-            streams.filter { $0["codec_type"] as? String == type }.map { $0["codec_name"] as? String ?? "unknown" }
+        for stream in streams {
+            let codec = stream["codec_name"] as? String ?? "unknown"
+            switch stream["codec_type"] as? String {
+            case "audio":
+                let pcm: String
+                switch stream["sample_fmt"] as? String {
+                case "u8", "u8p", "s16", "s16p": pcm = "pcm_s16le"
+                case "flt", "fltp": pcm = "pcm_f32le"
+                case "dbl", "dblp": pcm = "pcm_f64le"
+                default: pcm = number(stream["bits_per_raw_sample"]) == 24 ? "pcm_s24le" : "pcm_s32le"
+                }
+                probe.audio.append(AudioTrack(codec: codec, channels: stream["channels"] as? Int ?? 0, pcm: pcm))
+            case "subtitle":
+                // 未知字幕也占一个序号，防止后续 0:s:N 映射错位。语言标签只允许短 ASCII 代码进入路径。
+                let language = (stream["tags"] as? [String: Any])?["language"] as? String ?? ""
+                let safe = (2...3).contains(language.utf8.count) && language.utf8.allSatisfy { (97...122).contains($0) }
+                probe.subtitles.append(SubtitleTrack(codec: codec, language: safe && language != "und" ? language : ""))
+            default: break
+            }
         }
-        probe.audio = codecs("audio")
-        // 保留未知字幕的占位，后续 0:s:N 仍按输入流序号映射。
-        probe.subtitles = codecs("subtitle")
         // 与 ffmpeg 的 V:0 选流一致，忽略唱片封面和缩略图。
         if let stream = streams.first(where: { stream in
             guard stream["codec_type"] as? String == "video" else { return false }
@@ -384,8 +455,8 @@ extension Engine {
     }
 
     /// 各容器能保留的字幕：MKV 几乎全部可原样复制（mov_text 转 SRT）；
-    /// MP4 / MOV 只能放 mov_text，文字字幕转换后保留、图片字幕（PGS、DVD）无法放入而跳过；
-    /// WebM 只能放 WebVTT；AVI / WMV 等不保留字幕。`codecs` 按源文件字幕流的顺序给出。
+    /// MP4 / MOV 只能放 mov_text，文字字幕转换后保留、图片字幕（PGS、DVD）无法放入时由调用方拒绝；
+    /// WebM 只能放 WebVTT；AVI / WMV 由 subtitleMapping 另存。`codecs` 按源文件字幕流的顺序给出。
     static func subtitleArguments(container: String, codecs: [String]) -> [String] {
         let text: Set<String> = ["subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"]
         var result: [String] = []

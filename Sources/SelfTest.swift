@@ -370,9 +370,9 @@ final class SelfTest {
             let maps = ["-map", "0:v", "-map", "1:a", "-map", "2:a"]
             try ffmpeg(twoAudio, video + tone + second + maps + h264 + ["-c:a", "aac"])
             try ffmpeg(silent, video + h264)
-            try tracks(twoAudio, "a", 2, targets: [("mp4", 2), ("mov", 2), ("mkv", 2), ("webm", 2)])
+            try tracks(twoAudio, "a", 2, targets: [("mp4", 2), ("mov", 2), ("mkv", 2), ("webm", 2), ("avi", 2), ("wmv", 2)])
             try tracks(silent, "a", 0, targets: [("mp4", 0)])
-            return "mp4/mov/mkv/webm 均保留 2 条音轨，无音轨源转 mp4"
+            return "mp4/mov/mkv/webm/avi/wmv 均保留 2 条音轨，无音轨源转 mp4"
         }
     }
 
@@ -393,8 +393,14 @@ final class SelfTest {
             let subbed = Self.root.appendingPathComponent("subbed.mkv")
             try "1\n00:00:00,000 --> 00:00:00,800\n字幕测试\n".write(to: srt, atomically: true, encoding: .utf8)
             try ffmpeg(subbed, video + ["-i", srt.path, "-t", "1", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-c:s", "srt"])
-            try tracks(subbed, "s", 1, targets: [("mkv", 1), ("mp4", 1), ("webm", 1), ("avi", 0)])
-            return "mkv / mp4 / webm 保留，avi 不保留且不失败"
+            try tracks(subbed, "s", 1, targets: [("mkv", 1), ("mp4", 1), ("webm", 1)])
+            for ext in ["avi", "wmv"] {
+                let file = try convert(subbed, ext)
+                let sidecar = file.deletingPathExtension().appendingPathExtension("srt")
+                let text = try String(contentsOf: sidecar, encoding: .utf8)
+                try require(text.contains("字幕测试") && text.contains("00:00:00,800"), "\(ext) 外挂字幕正文或时间错误")
+            }
+            return "mkv / mp4 / webm 内嵌，avi / wmv 同名外挂"
         }
     }
 

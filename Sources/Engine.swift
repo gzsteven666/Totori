@@ -36,13 +36,14 @@ struct Engine {
     }
 
     /// 编辑和文件工具与批量转换一样，在输出通过校验后才分配名字。
-    static func export(_ source: URL, suffix: String, ext: String? = nil, write: (URL) throws -> Void) throws -> URL {
+    static func export(_ source: URL, suffix: String, ext: String? = nil, companions: [String] = [],
+                       write: (URL) throws -> Void) throws -> URL {
         let workspace = try Workspace(source.deletingLastPathComponent())
         let ending = ext ?? source.pathExtension
         let name = source.deletingPathExtension().lastPathComponent + suffix + (ending.isEmpty ? "" : ".\(ending)")
         let pending = workspace.root.appendingPathComponent(name)
         try write(pending)
-        return try workspace.finish(pending)
+        return try workspace.finish(pending, companions: companions)
     }
 
     private static let fallbackLock = NSLock()
@@ -205,13 +206,14 @@ extension ConversionPlan {
             try cancellation?.check()
             // 逐页图片可能产出一个文件夹（多页时），发布时换成文件夹名
             var produced = pending
+            var companions = [String]()
             // ImageIO/CoreImage 等同步系统调用只能在调用前后协作停止。
             // 子进程则继承本线程 token，取消时终止本次 Process。
             let job = Engine(source: input, destination: pending, format: format, options: options, progress: progress)
             switch kind {
             case .media,
                  .image where FormatCatalog.animatedOnlyImageExts.contains(ext):
-                try job.convertMedia()
+                companions = try job.convertMedia()
             case .image where FormatCatalog.iconExts.contains(ext):
                 try job.convertIcon()
             case .image:
@@ -245,7 +247,7 @@ extension ConversionPlan {
                 throw ConversionError.unsupported("无法识别的文件类型：\(source.pathExtension)")
             }
             // 发布后即为完成的文件；后到的取消保留这一结果，在下个文件前停止。
-            return try workspace.finish(produced, named: shared == nil ? nil : filename)
+            return try workspace.finish(produced, named: shared == nil ? nil : filename, companions: companions)
         }
     }
 }
