@@ -127,7 +127,8 @@ extension Engine {
     /// 优先复用 Totori 专用的配置目录：每次新建配置要多花约一半时间（见基准）。
     /// 它与用户自己的 LibreOffice 配置互不相干；同一时刻只允许一个转换占用，
     /// 占不到锁就退回一次性配置目录。`attempt` 成功产出文件返回 true。
-    static func withSharedProfile(fallback: URL, _ attempt: (URL) throws -> Bool) throws -> Bool {
+    static func withSharedProfile(_ sharedProfile: URL = Engine.sharedProfile, fallback: URL,
+                                  _ attempt: (URL) throws -> Bool) throws -> Bool {
         guard sharedProfileLock.`try`() else { return try attempt(fallback) }
         defer { sharedProfileLock.unlock() }
         let existed = FileManager.default.fileExists(atPath: sharedProfile.path)

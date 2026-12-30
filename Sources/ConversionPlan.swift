@@ -19,7 +19,7 @@ struct ConversionPlan: Sendable {
     /// 文档队列也用于整批文档的预转换，保证同一时刻只有一个 LibreOffice 在工作。
     private static let queue = DispatchQueue(label: "totori.conversion-service.document", qos: .userInitiated)
 
-    private static func queue(for source: URL) -> DispatchQueue {
+    static func queue(for source: URL) -> DispatchQueue {
         switch FormatCatalog.kind(of: source) {
         case .media:    return mediaQueue
         case .document: return queue

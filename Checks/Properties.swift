@@ -11,6 +11,7 @@ enum Properties {
         defer { try? FileManager.default.removeItem(at: root) }
         precondition(CancellationProperties.verify())
         try PublicationProperties.verify(root)
+        try ServiceProperties.verify(root)
         try catalog(root)
         media()
         remux()
