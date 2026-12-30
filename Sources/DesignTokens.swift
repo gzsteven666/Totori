@@ -1,107 +1,36 @@
 import AppKit
 import SwiftUI
 
-/// 一个主题在浅 / 深外观下各取一个十六进制色。
-typealias ThemeColor = (light: UInt32, dark: UInt32)
-
-/// 一套完整的界面色板。每个主题各一份，主窗口、浮窗、设置等界面都从这里取色，
-/// 这样切换主题时强调色和底色整体一起变，不会出现花瓣是蓝、按钮仍是绿的割裂。
-struct ThemeColors {
-    let canvas: ThemeColor
-    let surface: ThemeColor
-    let surfaceSecondary: ThemeColor
-    let textPrimary: ThemeColor
-    let textSecondary: ThemeColor
-    let line: ThemeColor
-    let brand: ThemeColor
-    let brandHover: ThemeColor
-    let brandSoft: ThemeColor
-    let focus: ThemeColor
-    /// 强调色上的前景：浅色下用白，深色下用深墨色，避免白字压在浅色强调色上
-    let onAccent: ThemeColor
-    let glassTop: ThemeColor
-    let glassBottom: ThemeColor
-}
-
 extension FanTheme {
-    /// 各主题的文字、强调色与底色对比度都按浅色下 ≥ 4.4、深色下 ≥ 6.6 校验过，与森林绿持平。
-    var colors: ThemeColors {
-        switch self {
-        case .forest:
-            return ThemeColors(
-                canvas: (0xF0F5EC, 0x142019), surface: (0xFBFCF8, 0x213126),
-                surfaceSecondary: (0xE7EFDF, 0x2B4030),
-                textPrimary: (0x283B2B, 0xEEF7E8), textSecondary: (0x5C735A, 0xB8CDAE),
-                line: (0xC7D7BF, 0x456144),
-                brand: (0x376D47, 0xAFD795), brandHover: (0x2D5A3A, 0xC7E8B0),
-                brandSoft: (0xDFEFD4, 0x304D31), focus: (0x346C43, 0xCCE9B6),
-                onAccent: (0xFFFFFF, 0x152C1D),
-                glassTop: (0xE5F3D8, 0x2F4A33), glassBottom: (0xB4D69D, 0x1C2E20))
-        case .haze:
-            return ThemeColors(
-                canvas: (0xF0F5F9, 0x131C24), surface: (0xFAFCFD, 0x1E2B36),
-                surfaceSecondary: (0xE4EDF4, 0x293A48),
-                textPrimary: (0x1F3445, 0xE9F3FA), textSecondary: (0x566F82, 0xB3C8D8),
-                line: (0xC3D3E0, 0x3F5A70),
-                brand: (0x2F6F94, 0x9FD3F0), brandHover: (0x255A78, 0xBFE3F7),
-                brandSoft: (0xDCEEF8, 0x27465E), focus: (0x2F6F94, 0xBFE3F7),
-                onAccent: (0xFFFFFF, 0x0F2A3D),
-                glassTop: (0xE1F1FA, 0x2B4558), glassBottom: (0xA9CDE3, 0x1B2D3B))
-        case .aqua:
-            return ThemeColors(
-                canvas: (0xEFF3FA, 0x121A28), surface: (0xFAFBFE, 0x1C2638),
-                surfaceSecondary: (0xE2EAF6, 0x283650),
-                textPrimary: (0x1B2A45, 0xE8EFFB), textSecondary: (0x52668A, 0xB1C4E6),
-                line: (0xC2CFE6, 0x3C5280),
-                brand: (0x1F5FBF, 0x8CBBFF), brandHover: (0x174C9A, 0xB3D2FF),
-                brandSoft: (0xDAE6FA, 0x233B63), focus: (0x1F5FBF, 0xB3D2FF),
-                onAccent: (0xFFFFFF, 0x0E2447),
-                glassTop: (0xDCEBFF, 0x2A4268), glassBottom: (0xA3C4F2, 0x192640))
-        case .beach:
-            // 冥滩：焦油黑底、骨白文字、低饱和的开罗尔金点缀。浅色外观也用同一套深色，App 会被切到深色外观
-            return ThemeColors(
-                canvas: (0x0D0E10, 0x0D0E10), surface: (0x15171A, 0x15171A),
-                surfaceSecondary: (0x1D2024, 0x1D2024),
-                textPrimary: (0xECE9E2, 0xECE9E2), textSecondary: (0xA19E96, 0xA19E96),
-                line: (0x34383E, 0x34383E),
-                // 金色压低饱和度，接近游戏里偏旧、偏暗的开罗尔金，只做点缀
-                brand: (0xC2A066, 0xC2A066), brandHover: (0xD8BE8C, 0xD8BE8C),
-                brandSoft: (0x29251C, 0x29251C), focus: (0xD8BE8C, 0xD8BE8C),
-                onAccent: (0x111214, 0x111214),
-                glassTop: (0x2A2C30, 0x2A2C30), glassBottom: (0x101113, 0x101113))
-        case .mint:
-            return ThemeColors(
-                canvas: (0xEEF7F3, 0x12211C), surface: (0xF9FDFB, 0x1C3029),
-                surfaceSecondary: (0xDDEFE7, 0x27443A),
-                textPrimary: (0x17372D, 0xE6F7F0), textSecondary: (0x4F7367, 0xAFD3C5),
-                line: (0xBCD9CD, 0x3A6455),
-                brand: (0x0D7A5A, 0x7FE3BE), brandHover: (0x0A6148, 0xA6EFD2),
-                brandSoft: (0xD4F2E5, 0x1F4D3E), focus: (0x0D7A5A, 0xA6EFD2),
-                onAccent: (0xFFFFFF, 0x0B2A20),
-                glassTop: (0xD3F5E5, 0x285243), glassBottom: (0x9ADBBF, 0x173629))
-        }
-    }
-
     /// 当前主题。直接读用户偏好：Palette 的动态颜色每次解析时都会取最新值。
     static var current: FanTheme {
         FanTheme(rawValue: UserDefaults.standard.string(forKey: "totori.theme") ?? "") ?? .forest
     }
 }
 
-/// 晨雾 · 流转 的色板与材质规范。
-/// 浅/深两套，界面跟随系统外观；底色与强调色跟随用户选的主题。
+/// 按用途定义一次颜色。浅深两套跟随外观，冥滩固定为深色。
+struct ThemeColor {
+    typealias Pair = (light: UInt32, dark: UInt32)
+    let forest, haze, aqua, mint: Pair
+    let beach: UInt32
+
+    private func pair(_ theme: FanTheme) -> Pair {
+        switch theme {
+        case .forest: return forest
+        case .haze: return haze
+        case .aqua: return aqua
+        case .mint: return mint
+        case .beach: return (beach, beach)
+        }
+    }
+
+    /// 图标和主题预览需要指定主题的浅色值，即使系统正在用深色外观。
+    func light(_ theme: FanTheme) -> Color { Color(nsColor: NSColor(hex: pair(theme).light)) }
+    var adaptive: Color { Palette.dynamic { pair(.current) } }
+}
+
 enum Palette {
-    // MARK: 动态颜色
-
-    static func dynamic(light: UInt32, dark: UInt32) -> Color {
-        dynamic { (light, dark) }
-    }
-
-    private static func themed(_ pick: @escaping (ThemeColors) -> ThemeColor) -> Color {
-        dynamic { pick(FanTheme.current.colors) }
-    }
-
-    private static func dynamic(_ resolve: @escaping () -> ThemeColor) -> Color {
+    fileprivate static func dynamic(_ resolve: @escaping () -> ThemeColor.Pair) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
             let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             let color = resolve()
@@ -109,28 +38,55 @@ enum Palette {
         })
     }
 
-    static let canvas            = themed { $0.canvas }
-    static let surface           = themed { $0.surface }
-    static let surfaceSecondary  = themed { $0.surfaceSecondary }
-    static let textPrimary       = themed { $0.textPrimary }
-    static let textSecondary     = themed { $0.textSecondary }
-    static let line              = themed { $0.line }
-    static let brand             = themed { $0.brand }
-    static let brandHover        = themed { $0.brandHover }
-    static let brandSoft         = themed { $0.brandSoft }
-    static let focus             = themed { $0.focus }
-    /// 强调色上的前景：浅色下用白，深色下用深墨色（森林绿：对比 1.62 → 7+）
-    static let onAccent          = themed { $0.onAccent }
+    static let canvas = ThemeColor(
+        forest: (0xF0F5EC, 0x142019), haze: (0xF0F5F9, 0x131C24),
+        aqua: (0xEFF3FA, 0x121A28), mint: (0xEEF7F3, 0x12211C), beach: 0x0D0E10).adaptive
+    static let surface = ThemeColor(
+        forest: (0xFBFCF8, 0x213126), haze: (0xFAFCFD, 0x1E2B36),
+        aqua: (0xFAFBFE, 0x1C2638), mint: (0xF9FDFB, 0x1C3029), beach: 0x15171A).adaptive
+    static let surfaceSecondary = ThemeColor(
+        forest: (0xE7EFDF, 0x2B4030), haze: (0xE4EDF4, 0x293A48),
+        aqua: (0xE2EAF6, 0x283650), mint: (0xDDEFE7, 0x27443A), beach: 0x1D2024).adaptive
+    static let textPrimary = ThemeColor(
+        forest: (0x283B2B, 0xEEF7E8), haze: (0x1F3445, 0xE9F3FA),
+        aqua: (0x1B2A45, 0xE8EFFB), mint: (0x17372D, 0xE6F7F0), beach: 0xECE9E2).adaptive
+    static let textSecondary = ThemeColor(
+        forest: (0x5C735A, 0xB8CDAE), haze: (0x566F82, 0xB3C8D8),
+        aqua: (0x52668A, 0xB1C4E6), mint: (0x4F7367, 0xAFD3C5), beach: 0xA19E96).adaptive
+    static let line = ThemeColor(
+        forest: (0xC7D7BF, 0x456144), haze: (0xC3D3E0, 0x3F5A70),
+        aqua: (0xC2CFE6, 0x3C5280), mint: (0xBCD9CD, 0x3A6455), beach: 0x34383E).adaptive
+    static let brandTone = ThemeColor(
+        forest: (0x376D47, 0xAFD795), haze: (0x2F6F94, 0x9FD3F0),
+        aqua: (0x1F5FBF, 0x8CBBFF), mint: (0x0D7A5A, 0x7FE3BE), beach: 0xC2A066)
+    static let brand = brandTone.adaptive
+    static let brandHover = ThemeColor(
+        forest: (0x2D5A3A, 0xC7E8B0), haze: (0x255A78, 0xBFE3F7),
+        aqua: (0x174C9A, 0xB3D2FF), mint: (0x0A6148, 0xA6EFD2), beach: 0xD8BE8C).adaptive
+    static let brandSoft = ThemeColor(
+        forest: (0xDFEFD4, 0x304D31), haze: (0xDCEEF8, 0x27465E),
+        aqua: (0xDAE6FA, 0x233B63), mint: (0xD4F2E5, 0x1F4D3E), beach: 0x29251C).adaptive
+    static let focus = ThemeColor(
+        forest: (0x346C43, 0xCCE9B6), haze: (0x2F6F94, 0xBFE3F7),
+        aqua: (0x1F5FBF, 0xB3D2FF), mint: (0x0D7A5A, 0xA6EFD2), beach: 0xD8BE8C).adaptive
+    /// 浅深外观下都与强调色保持对比。
+    static let onAccent = ThemeColor(
+        forest: (0xFFFFFF, 0x152C1D), haze: (0xFFFFFF, 0x0F2A3D),
+        aqua: (0xFFFFFF, 0x0E2447), mint: (0xFFFFFF, 0x0B2A20), beach: 0x111214).adaptive
+    static let glassTopTone = ThemeColor(
+        forest: (0xE5F3D8, 0x2F4A33), haze: (0xE1F1FA, 0x2B4558),
+        aqua: (0xDCEBFF, 0x2A4268), mint: (0xD3F5E5, 0x285243), beach: 0x2A2C30)
+    static let glassTop = glassTopTone.adaptive
+    static let glassBottomTone = ThemeColor(
+        forest: (0xB4D69D, 0x1C2E20), haze: (0xA9CDE3, 0x1B2D3B),
+        aqua: (0xA3C4F2, 0x192640), mint: (0x9ADBBF, 0x173629), beach: 0x101113)
+    static let glassBottom = glassBottomTone.adaptive
 
     /// 语义色不随主题变：成功、危险在任何主题下含义一致
-    static let success           = dynamic(light: 0x2D6A4F, dark: 0x8CCBA3)
-    static let danger            = dynamic(light: 0xB53832, dark: 0xFFAAA2)
+    static let success           = dynamic { (0x2D6A4F, 0x8CCBA3) }
+    static let danger            = dynamic { (0xB53832, 0xFFAAA2) }
     /// 部分成功、需要留意但不是失败的提示（如有文件没能导入）
-    static let warning           = dynamic(light: 0x8A5A00, dark: 0xF2C66D)
-
-    /// 品牌玻璃渐变，仅用于图标与展示材质
-    static let glassTop    = themed { $0.glassTop }
-    static let glassBottom = themed { $0.glassBottom }
+    static let warning           = dynamic { (0x8A5A00, 0xF2C66D) }
 
     // MARK: 尺度
 
@@ -150,7 +106,6 @@ enum Palette {
     /// 字号只用这几档；最小 10pt，再小的文字在 Retina 屏上也很难读。
     enum TypeSize {
         static let title: CGFloat = 20
-        static let section: CGFloat = 13
         static let body: CGFloat = 13
         static let label: CGFloat = 12
         static let caption: CGFloat = 11
@@ -240,7 +195,7 @@ extension View {
 
 
 /// 主题改变时让整棵视图树重建，Palette 里的动态颜色才会重新解析。
-/// 代价是该窗口里的临时 @State（如列表选择）会被重置；换主题是低频操作，可以接受。
+/// 需要跨主题保留的选择由窗口模型持有。
 struct FollowsTheme: ViewModifier {
     @AppStorage("totori.theme") private var themeRaw: String = FanTheme.forest.rawValue
 

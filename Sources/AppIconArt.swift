@@ -28,13 +28,10 @@ struct AppIconArt: View {
 
     // MARK: 方块
 
-    private var colors: ThemeColors { theme.colors }
-    private func color(_ value: ThemeColor) -> Color { Color(nsColor: NSColor(hex: value.light)) }
-
     private func tile(_ s: CGFloat) -> some View {
         let shape = RoundedRectangle(cornerRadius: 185 * s, style: .continuous)
-        let top = theme.isBeach ? Color(nsColor: NSColor(hex: 0x24262A)) : color(colors.glassTop)
-        let bottom = theme.isBeach ? Color(nsColor: NSColor(hex: 0x0B0B0C)) : color(colors.glassBottom)
+        let top = theme.isBeach ? Color(nsColor: NSColor(hex: 0x24262A)) : Palette.glassTopTone.light(theme)
+        let bottom = theme.isBeach ? Color(nsColor: NSColor(hex: 0x0B0B0C)) : Palette.glassBottomTone.light(theme)
         return ZStack {
             shape.fill(LinearGradient(colors: [top, bottom], startPoint: .top, endPoint: .bottom))
             // 凝胶的厚度：边缘一圈更浓的主题色（冥滩是一层淡淡的油膜色）
@@ -42,7 +39,7 @@ struct AppIconArt: View {
                                ? AnyShapeStyle(LinearGradient(colors: [Color(red: 0.55, green: 0.45, blue: 0.75).opacity(0.35),
                                                                        Color(red: 0.80, green: 0.66, blue: 0.40).opacity(0.25)],
                                                               startPoint: .topLeading, endPoint: .bottomTrailing))
-                               : AnyShapeStyle(color(colors.brand).opacity(0.28)),
+                               : AnyShapeStyle(Palette.brandTone.light(theme).opacity(0.28)),
                                lineWidth: 46 * s)
                 .blur(radius: 26 * s)
                 .clipShape(shape)
@@ -73,7 +70,7 @@ struct AppIconArt: View {
                 let x = random.unit() * size.width, y = random.unit() * size.height
                 let rect = CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)
                 context.fill(Path(ellipseIn: rect), with: .color(.white.opacity(0.35)))
-                context.stroke(Path(ellipseIn: rect), with: .color(color(colors.brand).opacity(0.25)), lineWidth: 1.2 * s)
+                context.stroke(Path(ellipseIn: rect), with: .color(Palette.brandTone.light(theme).opacity(0.25)), lineWidth: 1.2 * s)
             }
         }
     }
@@ -83,13 +80,13 @@ struct AppIconArt: View {
     func card(_ s: CGFloat) -> some View {
         let w = 430 * s, h = 540 * s, fold = simplified ? 0 : 108 * s
         let paper = theme.isBeach ? Color(nsColor: NSColor(hex: 0xE6E2D9)) : Color.white
-        let converted = color(colors.brand)
+        let converted = Palette.brandTone.light(theme)
         let outline = CardLayer.paper(fold: fold, radius: 40 * s)
         return ZStack(alignment: .topLeading) {
             outline.fill(paper)
             // 下半已经转换成主题色，上缘是一道波浪：表示“正在变”
             CardLayer.converted
-                .fill(LinearGradient(colors: [color(colors.glassBottom), converted, converted],
+                .fill(LinearGradient(colors: [Palette.glassBottomTone.light(theme), converted, converted],
                                      startPoint: .topLeading, endPoint: .bottomTrailing))
                 .clipShape(outline)
             if !simplified {

@@ -50,7 +50,7 @@ struct DropArtwork: View {
 }
 
 private extension FanTheme {
-    var ink: Color { Color(nsColor: NSColor(hex: colors.brand.light)) }
+    var ink: Color { Palette.brandTone.light(self) }
 }
 
 struct ThemePaw: View {
