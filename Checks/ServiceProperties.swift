@@ -15,6 +15,7 @@ enum ServiceProperties {
         let overlap = queues.allSatisfy { _ in entered.wait(timeout: .now() + 5) == .success }
         for _ in queues { release.signal() }
         precondition(group.wait(timeout: .now() + 5) == .success && overlap)
+        try rotation(root)
         try profiles(root)
         print("PASS 3 queue families and 16 isolated profile traces")
     }
@@ -48,5 +49,31 @@ enum ServiceProperties {
         } catch is CancellationError {}
         precondition(Engine.sharedProfileLock.try())
         Engine.sharedProfileLock.unlock()
+    }
+
+    static func rotation(_ root: URL) throws {
+        let fm = FileManager.default
+        let file = root.appendingPathComponent("log")
+        let archive = file.appendingPathExtension("1")
+        let prior = Data("prior".utf8)
+        for n in [0, 63, 64, 65, 128] {
+            let data = Data(repeating: UInt8(n), count: n)
+            try prior.write(to: archive)
+            try data.write(to: file)
+            DiagLog.rotateIfNeeded(file, limit: 64)
+            let saved = try Data(contentsOf: archive)
+            precondition(saved == (n >= 64 ? data : prior) && fm.fileExists(atPath: file.path) == (n < 64))
+        }
+        // 同名目录不是旧日志，不能递归删除。替换失败时两边都要保留。
+        try fm.removeItem(at: archive)
+        try fm.createDirectory(at: archive, withIntermediateDirectories: false)
+        let sentinel = archive.appendingPathComponent("sentinel")
+        try prior.write(to: sentinel)
+        try prior.write(to: file)
+        DiagLog.rotateIfNeeded(file, limit: 1)
+        guard (try? Data(contentsOf: sentinel)) == prior, (try? Data(contentsOf: file)) == prior else {
+            throw ConversionError.failed("日志轮换删除了已有目录或原日志")
+        }
+        print("PASS log boundaries and non-file collision")
     }
 }

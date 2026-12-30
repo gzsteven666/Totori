@@ -1,5 +1,6 @@
 import Foundation
 import os
+import Darwin
 
 /// 轻量诊断日志：只记关键决策，不记每次轮询。
 ///
@@ -38,9 +39,8 @@ enum DiagLog {
             }
             rotateIfNeeded(url, limit: maxFileBytes)
             if let handle = try? FileHandle(forWritingTo: url) {
-                handle.seekToEndOfFile()
-                handle.write(Data(line.utf8))
-                try? handle.close()
+                defer { try? handle.close() }
+                if (try? handle.seekToEnd()) != nil { try? handle.write(contentsOf: Data(line.utf8)) }
             } else {
                 try? line.write(to: url, atomically: true, encoding: .utf8)
             }
@@ -49,10 +49,9 @@ enum DiagLog {
 
     /// 文件达到上限就改名为 `<文件名>.1`（覆盖旧的转存），调用方随后会重新创建新文件。
     static func rotateIfNeeded(_ file: URL, limit: UInt64) {
-        let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.uint64Value ?? 0
-        guard size >= limit else { return }
-        let archive = file.appendingPathExtension("1")
-        try? FileManager.default.removeItem(at: archive)
-        try? FileManager.default.moveItem(at: file, to: archive)
+        var info = stat()
+        guard lstat(file.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size >= limit else { return }
+        // 同目录原子替换，失败时不先删除归档，更不能递归移除意外同名的目录。
+        _ = rename(file.path, file.appendingPathExtension("1").path)
     }
 }
