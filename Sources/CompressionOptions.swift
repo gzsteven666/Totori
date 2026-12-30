@@ -65,7 +65,7 @@ enum CompressionPanel {
         }
         let content = CompressionPanelView(format: format, onStart: { preset in
             panel.hide()
-            ConversionRunner.run(urls: urls, plan: .init(format: format, options: .make(preset), compress: true))
+            ConversionRunner.shared.run(urls: urls, plan: .init(format: format, options: .make(preset), compress: true))
         }, onCancel: panel.hide)
         panel.show("压缩 \(urls.count) 个文件", width: 420, height: 400, content: content)
     }

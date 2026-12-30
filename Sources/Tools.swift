@@ -37,63 +37,6 @@ enum Feedback {
 
 // MARK: - 转换
 
-enum ConversionRunner {
-    /// 串行队列：以前是个 bool 锁，「正在转换时来的请求直接丢掉」，
-    /// 一旦有一次转换卡住，后面所有转换都静默失效。改成排队执行。
-    private static let queue = DispatchQueue(label: "totori.convert", qos: .userInitiated)
-
-    /// 滚轮/压缩任务与主窗口使用相同取消令牌和结果对比入口；失败可沿用原设置重试。
-    static func run(urls: [URL], plan: ConversionPlan) {
-        let cancellation = ConversionCancellation()
-        DiagLog.write("convert 入队 \(urls.count) 个 → \(plan.format.name)")
-        queue.async {
-            DispatchQueue.main.async {
-                ProgressCenter.shared.begin(title: "正在转换 → \(plan.format.name)", files: urls.count,
-                                            onCancel: { cancellation.cancel() })
-            }
-            let historyItems = plan.batch(urls, cancellation: cancellation, start: { range in
-                DispatchQueue.main.async { ProgressCenter.shared.nextGroup(range) }
-            }, progress: { _, _, value in
-                DispatchQueue.main.async {
-                    if !cancellation.isCancelled { ProgressCenter.shared.update(value) }
-                }
-            })
-            let failed = historyItems.compactMap { item in item.error.map { (source: item.source, reason: $0) } }
-            let cancelledCount = ConversionCounts(historyItems).cancelled
-            var notes: [String] = []
-            var savedBytes: Int64 = 0
-            for item in historyItems where plan.compress {
-                guard let summary = item.outputSummary else { continue }
-                if item.outcome == .keptOriginal {
-                    notes.append("\(item.source.lastPathComponent)：本次编码没有减小体积，保留原文件（\(summary.sourceBytes) → \(summary.outputBytes) 字节）。")
-                } else { savedBytes += summary.sourceBytes - summary.outputBytes }
-            }
-            if plan.compress, savedBytes > 0 {
-                notes.insert("实际节省 \(ByteCountFormatter.string(fromByteCount: savedBytes, countStyle: .file))（\(savedBytes) 字节）", at: 0)
-            }
-            if cancelledCount > 0 { notes.append("已取消 \(cancelledCount) 个未完成文件，已生成的结果保留。") }
-            notes += failed.map { "\($0.source.lastPathComponent)：\($0.reason)" }
-            let retryURLs = failed.map(\.source)
-            let record = RecentTaskRecord(title: "\(plan.compress ? "压缩为" : "转换为") \(plan.format.name)",
-                                          origin: plan.compress ? .compression : .petals, items: historyItems,
-                                          detail: notes.isEmpty ? nil : notes.joined(separator: "\n"))
-            let wasCancelled = cancellation.isCancelled
-            DispatchQueue.main.async {
-                let completed = record.outputs
-                let title = wasCancelled ? "已取消" : (!failed.isEmpty ? "有 \(failed.count) 个失败" : (completed.isEmpty ? "已保留原文件" : "已完成 \(completed.count) 个文件"))
-                ProgressCenter.shared.finish(message: title)
-                RecentTasksStore.shared.record(record)
-                let retry: (() -> Void)? = retryURLs.isEmpty ? nil : {
-                    run(urls: retryURLs, plan: plan)
-                }
-                CompletionPanel.shared.present(message: title, outputs: completed, detail: record.detail,
-                                               comparisons: record.comparisons, retry: retry,
-                                               symbol: wasCancelled ? "stop.circle" : (!failed.isEmpty ? "exclamationmark.circle" : "checkmark.circle.fill"))
-            }
-        }
-    }
-}
-
 extension ToolRunner {
     /// 合并 PDF：把所有输入并成一份
     static func mergePDF(urls: [URL]) throws -> URL {

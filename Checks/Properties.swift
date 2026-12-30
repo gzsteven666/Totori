@@ -690,7 +690,20 @@ enum Properties {
                 }
             }
         }
-        let hud = ProgressCenter()
+        let hud = ConversionRunner()
+        let first = ConversionCancellation(), second = ConversionCancellation()
+        hud.begin(title: "甲", files: 1, cancellation: first)
+        hud.cancel()
+        hud.cancel()
+        hud.nextGroup(0..<1)
+        precondition(first.isCancelled && hud.isCancelling && hud.detail.contains("取消"))
+        hud.finish(message: "结束")
+        hud.begin(title: "乙", files: 12, cancellation: second)
+        hud.nextGroup(4..<8)
+        precondition(!second.isCancelled && !hud.isCancelling && hud.detail == "第 5–8 / 12 个")
+        hud.finish(message: "完成")
+        hud.cancel()
+        precondition(!second.isCancelled && hud.detail == "完成")
         let timers = (0..<3).map { _ in Timer(timeInterval: 1, repeats: false) { _ in } }
         for visible in [false,true] {
             hud.visible = visible

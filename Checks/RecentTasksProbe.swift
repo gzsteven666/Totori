@@ -15,6 +15,19 @@ enum RecentTasksProbe {
             }
             return condition()
         }
+        // 在上一批淡出尚未结束时启动新任务。旧动画完成回调不能再收走新浮层。
+        let hud = ConversionRunner.shared
+        hud.attach()
+        hud.visible = true
+        RunLoop.main.run(until: Date().addingTimeInterval(0.26))
+        hud.visible = false
+        RunLoop.main.run(until: Date().addingTimeInterval(0.04))
+        hud.visible = true
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        expect(hud.panel?.isVisible == true && hud.panel?.alphaValue == 1, "新批次不能被上一次的淡出回调隐藏")
+        hud.visible = false
+        RunLoop.main.run(until: Date().addingTimeInterval(0.24))
+        expect(hud.panel?.isVisible == false, "无后续批次时浮层仍能关闭")
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("totori-recent-\(UUID().uuidString)")
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -106,7 +119,7 @@ enum RecentTasksProbe {
             let wheelBad = directory.appendingPathComponent("花瓣失败.png")
             try data.write(to: wheelGood); try Data("broken".utf8).write(to: wheelBad)
             let previousID = RecentTasksStore.shared.records.first?.id
-            ConversionRunner.run(urls: [wheelGood, wheelBad], plan: ConversionPlan(format: jpeg))
+            ConversionRunner.shared.run(urls: [wheelGood, wheelBad], plan: ConversionPlan(format: jpeg))
             expect(wait { RecentTasksStore.shared.records.first?.id != previousID }, "花瓣队列写入最近任务")
             let wheel = RecentTasksStore.shared.records.first
             expect(wheel?.origin == .petals && wheel?.outputs.count == 1 && wheel?.counts.failed == 1

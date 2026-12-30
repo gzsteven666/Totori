@@ -35,7 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         ThemeAppearance.start()
         FanController.shared.prepare()
-        ProgressHUD.shared.attach()
+        ConversionRunner.shared.attach()
         FanController.shared.startMonitoring()
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
