@@ -770,6 +770,16 @@ enum Properties {
         try fm.moveItem(at: replacement, to: original)
         let second = FileMetadataKey(original)
         precondition(first.modified == second.modified && first.byteCount == second.byteCount && first != second)
+        // 直接在原 inode 写相同长度的内容，再把修改时间改回之前的值。
+        let writer = try FileHandle(forWritingTo: original)
+        try writer.write(contentsOf: Data([7]))
+        try writer.close()
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 123456789)], ofItemAtPath: original.path)
+        let edited = FileMetadataKey(original)
+        guard second.inode == edited.inode, second.modified == edited.modified,
+              second.byteCount == edited.byteCount, second != edited else {
+            throw ConversionError.failed("等长原位改写且保留修改时间时仍会使用旧缓存")
+        }
         for rotation in [-90, 0, 90, 180] {
             let info = Engine.parseProbe(json: """
                 {"streams":[{"codec_type":"video","disposition":{"attached_pic":1}},

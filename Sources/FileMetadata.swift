@@ -64,22 +64,30 @@ struct FileMetadataKey: Hashable, Sendable {
     let targetPath: String
     let inode: UInt64?
     let byteCount: Int64?
-    let modified: Date?
-    let created: Date?
+    let modified: Duration?
+    private let device: dev_t?
+    private let created: Duration?
+    private let changed: Duration?
     let isDirectory: Bool
     let isReadable: Bool
 
     init(_ url: URL) {
         path = url.standardizedFileURL.path
         targetPath = url.standardizedFileURL.resolvingSymlinksInPath().path
-        let attributes = try? FileManager.default.attributesOfItem(atPath: targetPath)
-        inode = (attributes?[.systemFileNumber] as? NSNumber)?.uint64Value
-        let directory = attributes?[.type] as? FileAttributeType == .typeDirectory
-        isDirectory = directory
-        byteCount = directory ? nil : (attributes?[.size] as? NSNumber)?.int64Value
-        modified = attributes?[.modificationDate] as? Date
-        created = attributes?[.creationDate] as? Date
-        isReadable = attributes != nil && FileManager.default.isReadableFile(atPath: path)
+        // 一次 stat 同时读取文件身份和纳秒时间，覆盖原位等长改写后还原 mtime 的情况。
+        var info = stat()
+        let exists = stat(targetPath, &info) == 0
+        func stamp(_ time: timespec) -> Duration? {
+            exists ? .seconds(time.tv_sec) + .nanoseconds(time.tv_nsec) : nil
+        }
+        device = exists ? info.st_dev : nil
+        inode = exists ? info.st_ino : nil
+        isDirectory = exists && (info.st_mode & S_IFMT) == S_IFDIR
+        byteCount = exists && !isDirectory ? info.st_size : nil
+        modified = stamp(info.st_mtimespec)
+        created = stamp(info.st_birthtimespec)
+        changed = stamp(info.st_ctimespec)
+        isReadable = exists && FileManager.default.isReadableFile(atPath: path)
     }
 }
 
