@@ -10,9 +10,7 @@ enum ConversionError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unsupported(let m): return m
-        case .toolMissing(let m): return m
-        case .failed(let m):      return m
+        case let .unsupported(message), let .toolMissing(message), let .failed(message): return message
         }
     }
 }
@@ -162,7 +160,7 @@ enum Shell {
     static func run(_ executable: String,
                     _ arguments: [String],
                     stdoutTo file: URL? = nil,
-                    captureOutput: Bool = false,
+                    captureOutput: Bool? = nil,
                     timeout: TimeInterval = 0,
                     idleTimeout: TimeInterval = 0,
                     isProgress: ((String) -> Bool)? = nil,
@@ -190,81 +188,15 @@ enum Shell {
         let errPipe = Pipe()
         process.standardError = errPipe
 
-        var outHandle: FileHandle?
-        var stdoutCollector: (() -> String)?
-        // 专用读线程一直读到 EOF，进程退出后再汇合，保证不丢尾部输出；
-        // 按字节切行后再解码，多字节字符不会因分块被切坏。
-        let readers = DispatchGroup()
-        func drain(_ handle: FileHandle, _ onData: @escaping (Data) -> Void, onEnd: @escaping () -> Void = {}) {
-            readers.enter()
-            DispatchQueue.global().async {
-                // read(2) 有多少返回多少；FileHandle.read(upToCount:) 会攒满再返回，进度行会被延迟。
-                let fd = handle.fileDescriptor
-                var buffer = [UInt8](repeating: 0, count: 65_536)
-                while true {
-                    let n = Darwin.read(fd, &buffer, buffer.count)
-                    if n > 0 { onData(Data(buffer[0..<n])) }
-                    else if n < 0 && errno == EINTR { continue }
-                    else { break }
-                }
-                onEnd()
-                readers.leave()
-            }
+        // 有回调时默认仍返回原文。长视频只消费进度行，显式关闭原文收集。
+        let streamLines = onStdoutLine != nil || idleTimeout > 0
+        let outPipe = file == nil && (streamLines || captureOutput == true) ? Pipe() : nil
+        let outHandle = try file.map { url in
+            FileManager.default.createFile(atPath: url.path, contents: nil)
+            return try FileHandle(forWritingTo: url)
         }
-        if let file {
-            FileManager.default.createFile(atPath: file.path, contents: nil)
-            let handle = try FileHandle(forWritingTo: file)
-            outHandle = handle
-            process.standardOutput = handle
-        } else if onStdoutLine != nil || captureOutput || idleTimeout > 0 {
-            // 空闲超时靠 stdout 活动判断进展，所以也需要接管输出管道。
-            let outPipe = Pipe()
-            process.standardOutput = outPipe
-            let lock = NSLock()
-            var pending = Data()
-            var collected = Data()
-            func emit(_ lineData: Data) {
-                let line = String(decoding: lineData, as: UTF8.self)
-                if isProgress?(line) ?? true { control.touch() }
-                onStdoutLine?(line)
-            }
-            drain(outPipe.fileHandleForReading, { data in
-                lock.lock()
-                collected.append(data)
-                // 仅捕获原文时，不必逐行拆分、解码再丢弃。
-                guard onStdoutLine != nil || isProgress != nil || idleTimeout > 0 else {
-                    lock.unlock()
-                    return
-                }
-                pending.append(data)
-                var lines: [Data] = []
-                while let idx = pending.firstIndex(of: 0x0A) {
-                    lines.append(pending.subdata(in: pending.startIndex..<idx))
-                    pending.removeSubrange(pending.startIndex...idx)
-                }
-                lock.unlock()
-                lines.forEach(emit)
-            }, onEnd: {
-                lock.lock()
-                let rest = pending
-                pending = Data()
-                lock.unlock()
-                if !rest.isEmpty { emit(rest) }
-            })
-            stdoutCollector = {
-                lock.lock(); defer { lock.unlock() }
-                return String(decoding: collected, as: UTF8.self)
-            }
-        }
-
-        let errLock = NSLock()
-        var errData = Data()
-        drain(errPipe.fileHandleForReading) { data in
-            errLock.lock()
-            errData.append(data)
-            if errData.count > 64_000 { errData = errData.suffix(32_000) }
-            errLock.unlock()
-        }
+        if let outHandle { process.standardOutput = outHandle }
+        else if let outPipe { process.standardOutput = outPipe }
 
         let registration = cancellation?.registerProcess { control.cancel() }
         defer {
@@ -276,6 +208,49 @@ enum Shell {
         let exited = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in exited.signal() }
         try control.start()
+        // 启动成功后才启动读线程。若启动失败，管道写端没有子进程负责关闭。
+        let readers = DispatchGroup()
+        let lock = NSLock()
+        var output = Data(), errors = Data()
+        func drain(_ pipe: Pipe, read: @escaping (Data) -> Void, end: @escaping () -> Void = {}) {
+            DispatchQueue.global().async(group: readers) {
+                let fd = pipe.fileHandleForReading.fileDescriptor
+                var buffer = [UInt8](repeating: 0, count: 65_536)
+                // read(2) 有多少返回多少。按字节切行，避免多字节字符在分块处损坏。
+                while true {
+                    let n = Darwin.read(fd, &buffer, buffer.count)
+                    if n > 0 { read(Data(buffer[..<n])) }
+                    else if n < 0 && errno == EINTR { continue }
+                    else { break }
+                }
+                end()
+            }
+        }
+        drain(errPipe) { data in
+            lock.withLock {
+                errors.append(data)
+                if errors.count > 64_000 { errors = errors.suffix(32_000) }
+            }
+        }
+        if let outPipe {
+            var pending = Data()
+            func emit(_ bytes: Data) {
+                let line = String(decoding: bytes, as: UTF8.self)
+                if (isProgress?(line) ?? true) && idleTimeout > 0 { control.touch() }
+                onStdoutLine?(line)
+            }
+            drain(outPipe) { data in
+                if captureOutput != false { lock.withLock { output.append(data) } }
+                guard streamLines || isProgress != nil else { return }
+                pending.append(data)
+                while let newline = pending.firstIndex(of: 0x0A) {
+                    emit(pending[..<newline])
+                    pending.removeSubrange(...newline)
+                }
+            } end: {
+                if !pending.isEmpty { emit(pending) }
+            }
+        }
         // 单文件上限保留；退出后取消超时工作，避免旧计时器误报。
         control.scheduleTimeout(timeout)
         control.scheduleIdleTimeout(idleTimeout)
@@ -285,14 +260,9 @@ enum Shell {
         // 子进程若留下继续持有管道的孙进程，EOF 可能迟迟不来；最多再等 2 秒，不无限挂起。
         _ = readers.wait(timeout: .now() + 2)
 
-        errLock.lock()
-        let errText = String(decoding: errData, as: UTF8.self)
-        errLock.unlock()
-
-        let outText = stdoutCollector?() ?? ""
-
-        return Result(status: process.terminationStatus, stdout: outText,
-                      stderr: errText, timedOut: timedOut)
+        return lock.withLock {
+            Result(status: process.terminationStatus, stdout: String(decoding: output, as: UTF8.self),
+                   stderr: String(decoding: errors, as: UTF8.self), timedOut: timedOut)
+        }
     }
 }
-

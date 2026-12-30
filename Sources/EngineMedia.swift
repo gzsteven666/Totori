@@ -90,7 +90,7 @@ extension Engine {
         // 所以仅把 out_time_us 变化算作"有进展"，长视频不再被固定上限误杀。
         func run(_ arguments: [String]) throws -> Shell.Result {
             var lastValue = ""
-            return try Shell.run(ffmpeg, arguments, idleTimeout: mediaStallTimeout, isProgress: { line in
+            return try Shell.run(ffmpeg, arguments, captureOutput: false, idleTimeout: mediaStallTimeout, isProgress: { line in
                 guard line.hasPrefix("out_time_us=") else { return false }
                 let value = String(line.dropFirst("out_time_us=".count))
                 defer { lastValue = value }

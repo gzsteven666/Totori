@@ -6,11 +6,7 @@ final class ConversionCancellation: @unchecked Sendable {
     private var cancelled = false
     private var handlers: [UUID: () -> Void] = [:]
 
-    var isCancelled: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return cancelled
-    }
+    var isCancelled: Bool { lock.withLock { cancelled } }
 
     func cancel() {
         lock.lock()
@@ -27,7 +23,7 @@ final class ConversionCancellation: @unchecked Sendable {
     }
 
     /// 注册与取消在同一把锁内决议，避免检查后、启动前漏掉取消。
-    fileprivate func register(_ handler: @escaping () -> Void) -> UUID? {
+    func registerProcess(_ handler: @escaping () -> Void) -> UUID? {
         lock.lock()
         if cancelled {
             lock.unlock()
@@ -40,11 +36,9 @@ final class ConversionCancellation: @unchecked Sendable {
         return identifier
     }
 
-    fileprivate func unregister(_ identifier: UUID?) {
+    func unregisterProcess(_ identifier: UUID?) {
         guard let identifier else { return }
-        lock.lock()
-        handlers.removeValue(forKey: identifier)
-        lock.unlock()
+        lock.withLock { handlers[identifier] = nil }
     }
 
     // 同步转换留在同一线程；只有这个调用区间中的 Shell.run 会继承 token。
@@ -55,25 +49,10 @@ final class ConversionCancellation: @unchecked Sendable {
 
     static func withCurrent<T>(_ cancellation: ConversionCancellation?,
                                perform: () throws -> T) rethrows -> T {
-        let previous = Thread.current.threadDictionary[contextKey]
-        if let cancellation {
-            Thread.current.threadDictionary[contextKey] = cancellation
-        } else {
-            Thread.current.threadDictionary.removeObject(forKey: contextKey)
-        }
-        defer {
-            if let previous {
-                Thread.current.threadDictionary[contextKey] = previous
-            } else {
-                Thread.current.threadDictionary.removeObject(forKey: contextKey)
-            }
-        }
+        let local = Thread.current.threadDictionary
+        let previous = local[contextKey]
+        local[contextKey] = cancellation
+        defer { local[contextKey] = previous }
         return try perform()
     }
-}
-
-extension ConversionCancellation {
-    // Shell 的注册入口为模块内部可见，取消处理不暴露到产品 UI。
-    func registerProcess(_ handler: @escaping () -> Void) -> UUID? { register(handler) }
-    func unregisterProcess(_ identifier: UUID?) { unregister(identifier) }
 }

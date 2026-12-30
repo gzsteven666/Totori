@@ -571,6 +571,18 @@ enum Properties {
                 if n == 8 { try fm.removeItem(at: root.appendingPathComponent(stem + " 4" + suffix)) }
             }
         }
+        // 启动失败的进程没有子进程关闭管道。反复失败不能耗尽文件描述符。
+        func openFiles() -> Int {
+            (3..<min(getdtablesize(), 1024)).filter { fcntl($0, F_GETFD) != -1 }.count
+        }
+        let before = openFiles()
+        for i in 0..<16 {
+            let missing = root.appendingPathComponent("absent-\(i)").path
+            let result = autoreleasepool { try? Shell.run(missing, [], captureOutput: true) }
+            precondition(result == nil)
+        }
+        let extra = openFiles() - before
+        guard extra < 4 else { throw ConversionError.failed("启动失败后多了 \(extra) 个文件描述符") }
         for length in [0,1,4095,65535,65536,131073] {
             let file = root.appendingPathComponent("pipe")
             let string = String(repeating: "a", count: length) + "界\n尾巴"
@@ -582,6 +594,10 @@ enum Properties {
                                        onStdoutLine: { lines.append($0) })
             precondition(result.status == 0 && result.stdout == string)
             precondition(lines == string.components(separatedBy: "\n"))
+            var streamed: [String] = []
+            let stream = try Shell.run("/bin/cat", [file.path], captureOutput: false,
+                                       onStdoutLine: { streamed.append($0) })
+            precondition(stream.status == 0 && stream.stdout.isEmpty && streamed == lines)
         }
         for n in [32000,64000,70000] {
             let file = root.appendingPathComponent("stderr")
