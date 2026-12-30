@@ -51,7 +51,8 @@ final class AppModel: ObservableObject {
     @Published var selectedFormat: OutputFormat?
     @Published var useSourceFolder = true
     @Published var stripMetadata = false
-    @Published var taskQuality: TaskConversionQuality = .defaults
+    /// nil 表示开始新批次时再读取全局偏好；重试复用快照。
+    @Published var taskQuality: CompressionPreset?
     @Published var spreadsheetPDFLayout: SpreadsheetPDFLayout = .original
     @Published var outputDirectory: URL = FileManager.default
         .urls(for: .downloadsDirectory, in: .userDomainMask).first
@@ -160,7 +161,7 @@ final class AppModel: ObservableObject {
         files.removeAll()
         metadataRevision += 1
         lastPlan = nil
-        taskQuality = .defaults
+        taskQuality = nil
         spreadsheetPDFLayout = .original
         importNotice = nil
         progress = 0
@@ -189,7 +190,7 @@ final class AppModel: ObservableObject {
 
     private func beginBatch(_ inputs: [InputFile]) {
         guard !isConverting, let format = selectedFormat, !inputs.isEmpty else { return }
-        var options = format.supportsTaskQuality ? taskQuality.options : .none
+        var options: CompressionOptions = format.supportsTaskQuality ? .fromDefaults(overriding: taskQuality) : .none
         if supportsSpreadsheetPDFLayout { options.spreadsheetPDFLayout = spreadsheetPDFLayout }
         let plan = ConversionPlan(format: format, options: options, directory: useSourceFolder ? nil : outputDirectory,
                                   stripMetadata: stripMetadata)

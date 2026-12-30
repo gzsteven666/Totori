@@ -40,6 +40,15 @@ struct OutputFormat: Identifiable, Hashable {
         default: return ext
         }
     }
+
+    /// 仅对现有后端确实使用质量参数的格式显示入口，避免提供不起作用的选项。
+    var supportsTaskQuality: Bool {
+        switch kind {
+        case .image: return ["jpg", "jpeg", "heic", "webp", "avif", "jp2"].contains(ext.lowercased())
+        case .media: return ["mp4", "hevc", "mov", "mkv"].contains(ext.lowercased())
+        default: return false
+        }
+    }
 }
 
 enum FormatCatalog {

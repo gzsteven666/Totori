@@ -391,7 +391,7 @@ enum Properties {
         ]
         precondition(presets.count == CompressionPreset.allCases.count)
         for (preset, jpeg, side, crf, rate) in presets {
-            let task = TaskConversionQuality(rawValue: preset.rawValue)!.options
+            let task = CompressionOptions.fromDefaults(overriding: preset)
             let compressed = CompressionOptions.make(preset)
             precondition(compressed.maxSide == side && compressed.jpegQuality == jpeg)
             precondition(compressed.videoCRF == crf && compressed.videoBitrate == rate)

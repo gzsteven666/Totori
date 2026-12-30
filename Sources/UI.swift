@@ -349,9 +349,8 @@ struct ContentView: View {
                         if model.selectedFormat?.supportsTaskQuality == true {
                             Text("本次质量").font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
                             Picker("本次质量", selection: $model.taskQuality) {
-                                ForEach(TaskConversionQuality.allCases) { quality in
-                                    Text(quality == .defaults ? "默认（\(defaultQualityTitle)）" : quality.title).tag(quality)
-                                }
+                                Text("默认（\(defaultQualityTitle)）").tag(nil as CompressionPreset?)
+                                ForEach(CompressionPreset.allCases) { Text($0.title).tag(Optional($0)) }
                             }.labelsHidden().frame(width: 138)
                                 .accessibilityIdentifier("task.quality")
                                 .help("仅用于按当前设置开始的新批次；重试沿用原批次参数。不会更改设置中的默认质量，也不会缩小图片尺寸。")

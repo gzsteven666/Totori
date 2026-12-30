@@ -42,9 +42,9 @@ struct CompressionOptions {
     static let none = CompressionOptions(preset: nil)
 
     /// 普通转换只选质量，只有压缩工具自动限制图片长边。
-    static func fromDefaults() -> CompressionOptions {
-        let raw = UserDefaults.standard.string(forKey: "totori.convertQuality") ?? ""
-        return CompressionOptions(preset: CompressionPreset(rawValue: raw))
+    static func fromDefaults(overriding preset: CompressionPreset? = nil) -> CompressionOptions {
+        let selected = preset ?? CompressionPreset(rawValue: UserDefaults.standard.string(forKey: "totori.convertQuality") ?? "")
+        return CompressionOptions(preset: selected)
     }
 
     static func make(_ preset: CompressionPreset) -> CompressionOptions {

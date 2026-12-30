@@ -45,7 +45,7 @@ enum TaskOptionsProbe {
             let actual = selected.results[0].output!
             expect((try fm.contentsOfDirectory(atPath: selected.outputDirectory.path)).count == 1,
                    "所选转换仅写出一个文件")
-            let expected = try Engine.convert(source: chosen.url, format: jpeg, to: root.appendingPathComponent("expected"), options: TaskConversionQuality.smaller.options) { _ in }
+            let expected = try Engine.convert(source: chosen.url, format: jpeg, to: root.appendingPathComponent("expected"), options: CompressionOptions(preset: .smaller)) { _ in }
             expect(try Data(contentsOf: actual) == Data(contentsOf: expected),
                    "开始后改变质量不会更改已经固定的批次参数")
             let size = Int64(try actual.resourceValues(forKeys: [.fileSizeKey]).fileSize!)
@@ -79,7 +79,7 @@ enum TaskOptionsProbe {
             retry.retryFailed()
             try await wait(retry)
             let recovered = retry.results.first { $0.source == broken }!.output!
-            let expectedRetry = try Engine.convert(source: broken, format: jpeg, to: root.appendingPathComponent("expected-retry"), options: TaskConversionQuality.smaller.options) { _ in }
+            let expectedRetry = try Engine.convert(source: broken, format: jpeg, to: root.appendingPathComponent("expected-retry"), options: CompressionOptions(preset: .smaller)) { _ in }
             expect(retry.results.count == 2 && retry.results.allSatisfy(\.ok) && recovered.pathExtension == "jpg" && recovered.deletingLastPathComponent().lastPathComponent == "retry",
                    "重试保持原选择范围、格式和目录")
             expect(try Data(contentsOf: recovered) == Data(contentsOf: expectedRetry), "重试沿用最初质量而非当前质量")
@@ -99,12 +99,12 @@ enum TaskOptionsProbe {
             try await wait(cancelled)
             expect(cancelled.results.count == 3 && cancelled.results.allSatisfy(\.ok) && cancelled.pendingInputCount == 1,
                    "取消后继续仍只处理原选择，不扩大到未选文件")
-            expect(TaskConversionQuality.allCases.allSatisfy { $0.options.maxSide == nil }, "所有本次质量档位都不缩图")
+            expect(([nil] + CompressionPreset.allCases).allSatisfy { CompressionOptions.fromDefaults(overriding: $0).maxSide == nil }, "所有本次质量档位都不缩图")
             expect(jpeg.supportsTaskQuality && !FormatCatalog.images[0].supportsTaskQuality && !FormatCatalog.medias.first { $0.ext == "wav" }!.supportsTaskQuality,
                    "质量入口仅出现在后端支持的格式")
             cancelled.taskQuality = .smaller
             cancelled.clear()
-            expect(cancelled.taskQuality == .defaults, "清空批次恢复跟随默认质量")
+            expect(cancelled.taskQuality == nil, "清空批次恢复跟随默认质量")
             expect(UserDefaults.standard.string(forKey: "totori.convertQuality") == previous, "本次质量没有改写全局默认")
             expect(try urls.allSatisfy { try Data(contentsOf: $0) == bytes }, "所有测试原件内容保留")
         } catch {
