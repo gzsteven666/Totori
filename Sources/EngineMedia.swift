@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import AVFAudio
 
 extension Engine {
     // MARK: 音视频
@@ -16,14 +17,20 @@ extension Engine {
             throw ConversionError.toolMissing("需要 ffmpeg（brew install ffmpeg）")
         }
 
-        let info = try probeMedia(source)
+        let ext = source.pathExtension.lowercased()
+        // 纯音频输出只用源时长报告进度。PCM 容器从文件头读取，异常时保留 ffprobe。
+        let info: MediaProbe
+        if FormatCatalog.audioOutputExts.contains(format.ext), ["wav", "aif", "aiff"].contains(ext),
+           let file = try? AVAudioFile(forReading: source), file.fileFormat.streamDescription.pointee.mFormatID == kAudioFormatLinearPCM,
+           file.length > 0, file.fileFormat.sampleRate > 0 {
+            info = MediaProbe(duration: Double(file.length) / file.fileFormat.sampleRate)
+        } else { info = try probeMedia(source) }
         let container = format.outputExtension
         let multi = multiTrackContainers.contains(container)
         let subtitles = multi ? try info.subtitleMapping(container) : []
         let duration = info.duration
         progress(0.02)
 
-        let ext = source.pathExtension.lowercased()
         let copy = info.copyPlan(from: ext, to: format.ext, options: options)
         var args = ["-hide_banner", "-nostdin", "-y"]
         if !copy.video && info.useHardwareDecode(for: format.ext) { args += ["-hwaccel", "auto"] }
