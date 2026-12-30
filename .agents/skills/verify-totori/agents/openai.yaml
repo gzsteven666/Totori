@@ -1,0 +1,3 @@
+interface:
+  display_name: "Verify Totori"
+  short_description: "Validate Totori behavior against the local macOS build"

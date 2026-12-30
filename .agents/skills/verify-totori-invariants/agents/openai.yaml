@@ -1,0 +1,3 @@
+interface:
+  display_name: "Verify Totori Invariants"
+  short_description: "Check Totori cancellation traces and Z3 invariants"

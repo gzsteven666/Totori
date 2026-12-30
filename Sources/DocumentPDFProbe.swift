@@ -19,7 +19,7 @@ enum DocumentPDFProbe {
             print("\(ok ? "PASS" : "FAIL") \(label)")
         }
         let fm = FileManager.default
-        let root = fm.temporaryDirectory.appendingPathComponent("totori-中文 PDF-\(UUID().uuidString)")
+        let root = SelfTest.scratch.appendingPathComponent("totori-中文 PDF-\(UUID().uuidString)")
         print("OUTPUT \(root.path)")
         do {
             try fm.createDirectory(at: root, withIntermediateDirectories: true)

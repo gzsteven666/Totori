@@ -76,7 +76,7 @@ enum MenuModeProbe {
                 window.close()
             }
 
-            let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("xj-menu")
+            let dir = ProbeFixtures.work.appendingPathComponent("xj-menu")
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let file = dir.appendingPathComponent("菜单样本.png")
             if !FileManager.default.fileExists(atPath: file.path) {

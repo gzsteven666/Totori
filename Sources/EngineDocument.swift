@@ -157,6 +157,10 @@ extension Engine {
 
     /// 文档引擎的专用配置目录，放在 Application Support，不会影响用户自己的 LibreOffice。
     static var sharedProfile: URL {
+        // 自检会故意破坏配置以验证恢复，不能触碰正常转换使用的目录。
+        if CommandLine.arguments.contains("--selftest") {
+            return SelfTest.root.appendingPathComponent("lo-profile", isDirectory: true)
+        }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
         return base.appendingPathComponent("Totori/lo-profile", isDirectory: true)

@@ -167,3 +167,19 @@ owner, other, entry = Ints("owner other entry")
 check("global cleanup protects another batch", entry != owner,
       entry == other, owner == other, counterexample=True)
 check("private cleanup protects another batch", entry != owner, entry == other, owner != other)
+
+# ConversionCancellation.registerProcess/unregisterProcess/cancel linearize under the token lock.
+# For one registration, compare dispatch under lock with the contract defined by event order.
+# A cancel owns detached callbacks even if unregisterProcess returns before the callback starts.
+reg, remove, first, second, delivery = Ints("reg remove first second delivery")
+events = [reg < remove, first < second, reg != first, remove != first, reg != second, remove != second]
+late = first < reg
+detached = And(reg < first, first < remove)
+deliveries = If(late, 1, 0) + If(detached, 1, 0)
+check("cancel: exactly once unless removed first", deliveries == If(first < remove, 1, 0), *events)
+check("cancel: missing late callback", If(detached, 1, 0) == If(first < remove, 1, 0),
+      *events, late, counterexample=True)
+check("cancel: unregister always forbids later execution", delivery < remove,
+      *events, detached, delivery > first, delivery != remove, counterexample=True)
+check("cancel: second cancellation sees empty registry",
+      Not(And(reg < second, second < remove, Not(late), Not(detached))), *events)

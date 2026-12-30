@@ -10,7 +10,7 @@ import UniformTypeIdentifiers
 enum ProbeFixtures {
     /// 探针的工作目录（输出、临时副本都放这里）。
     static let work: URL = {
-        let url = URL(fileURLWithPath: NSTemporaryDirectory())
+        let url = SelfTest.scratch
             .appendingPathComponent("totori-probe-\(getpid())", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url

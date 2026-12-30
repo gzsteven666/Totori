@@ -8,6 +8,9 @@ import AVFoundation
 
 /// 无 GUI 的转换自检：`Totori --selftest`
 enum SelfTest {
+    static let scratch = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TOTORI_TEST_ROOT"]
+        ?? NSTemporaryDirectory(), isDirectory: true).standardizedFileURL
+    static let root = scratch.appendingPathComponent("totori-selftest-\(UUID())", isDirectory: true)
 
     struct Case {
         let label: String
@@ -18,8 +21,6 @@ enum SelfTest {
 
     static func run() -> Int32 {
         let fm = FileManager.default
-        let root = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("totori-selftest-\(getpid())")
         try? fm.createDirectory(at: root, withIntermediateDirectories: true)
         let outDir = root.appendingPathComponent("out")
         try? fm.createDirectory(at: outDir, withIntermediateDirectories: true)
@@ -195,7 +196,7 @@ enum SelfTest {
         }
 
         var pass = 0
-        var failures: [String] = []
+        var failures = setupFailures
         func record(_ label: String, _ ok: Bool, _ failure: @autoclosure () -> String, _ detail: String = "") {
             if ok { pass += 1 } else { failures.append(failure()) }
             print("\(pad(label)) \(ok ? "✓" : "✕")        \(detail)")
@@ -210,7 +211,7 @@ enum SelfTest {
                 continue
             }
             guard let format = FormatCatalog.all.first(where: { $0.ext == item.formatKey }) else {
-                print("\(pad(item.label)) 跳过    未知格式")
+                record(item.label, false, "未知输出格式 \(item.formatKey)")
                 continue
             }
 
