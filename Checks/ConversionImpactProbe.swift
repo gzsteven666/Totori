@@ -52,7 +52,7 @@ enum ConversionImpactProbe {
             let missing = await FileMetadataReader.read(folder.appendingPathComponent("缺失.png"))
             expect(missing.hasAlpha == nil && !ConversionImpact.text(format: jpeg, sources: [missing]).contains("透明"),
                    "读不到通道不编造透明结论")
-            let output = try Engine.convert(source: alpha, format: jpeg, to: folder.appendingPathComponent("output")) { _ in }
+            let output = try ConversionPlan(format: jpeg, directory: folder.appendingPathComponent("output")).write(alpha)
             let jpg = await FileMetadataReader.read(output)
             expect(jpg.hasAlpha != true && jpg.pixelWidth == 240 && jpg.pixelHeight == 160,
                    "实际JPEG没有透明通道且保留像素尺寸")
@@ -66,13 +66,13 @@ enum ConversionImpactProbe {
                    "视频转音频提示移除画面")
             expect(ConversionImpact.text(format: format("gif", .media), sources: [video]).contains("不保留声音"),
                    "视频转GIF提示移除声音")
-            let mp3URL = try Engine.convert(source: videoURL, format: format("mp3", .media),
-                                            to: folder.appendingPathComponent("audio-output")) { _ in }
+            let mp3URL = try ConversionPlan(format: format("mp3", .media),
+                                            directory: folder.appendingPathComponent("audio-output")).write(videoURL)
             let mp3 = await FileMetadataReader.read(mp3URL)
             expect(mp3.isAudio && !mp3.isVideo && mp3.pixelWidth == nil && mp3.duration != nil,
                    "实际MP3输出只有音频，与变化提示一致")
-            let gifURL = try Engine.convert(source: videoURL, format: format("gif", .media),
-                                            to: folder.appendingPathComponent("gif-output")) { _ in }
+            let gifURL = try ConversionPlan(format: format("gif", .media),
+                                            directory: folder.appendingPathComponent("gif-output")).write(videoURL)
             let gif = await FileMetadataReader.read(gifURL)
             expect(gif.isImage && (gif.frameCount ?? 0) > 1 && !gif.isAudio,
                    "实际GIF输出是多帧动图，与无声提示一致")

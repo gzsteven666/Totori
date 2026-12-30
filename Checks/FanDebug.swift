@@ -161,9 +161,7 @@ enum FanDebug {
         if FileManager.default.fileExists(atPath: oriented.path),
            let png = FormatCatalog.all.first(where: { $0.ext == "png" }) {
             do {
-                let out = try Engine.convert(source: oriented, format: png,
-                                             to: SelfTest.scratch,
-                                             stripMetadata: true, options: .none) { _ in }
+                let out = try ConversionPlan(format: png, directory: SelfTest.scratch, stripMetadata: true).write(oriented)
                 let size = NSImage(contentsOf: out)?.size ?? .zero
                 expect(Int(size.width) == 800 && Int(size.height) == 1200,
                        "方向6 清元数据 → \(Int(size.width))×\(Int(size.height))")
@@ -202,9 +200,7 @@ enum FanDebug {
         let tar = dir.appendingPathComponent("06-归档.tar")
         if FileManager.default.fileExists(atPath: tar.path),
            let zip = FormatCatalog.all.first(where: { $0.ext == "zip" }) {
-            if let out = try? Engine.convert(source: tar, format: zip,
-                                             to: SelfTest.scratch,
-                                             options: .none, progress: { _ in }) {
+            if let out = try? ConversionPlan(format: zip, directory: SelfTest.scratch).write(tar) {
                 expect(out.lastPathComponent.hasSuffix(".tar.zip"),
                        "tar→zip 命名体现外层打包：\(out.lastPathComponent)")
                 try? FileManager.default.removeItem(at: out)

@@ -45,7 +45,8 @@ enum TaskOptionsProbe {
             let actual = selected.results[0].output!
             expect((try fm.contentsOfDirectory(atPath: selected.outputDirectory.path)).count == 1,
                    "所选转换仅写出一个文件")
-            let expected = try Engine.convert(source: chosen.url, format: jpeg, to: root.appendingPathComponent("expected"), options: CompressionOptions(preset: .smaller)) { _ in }
+            let expected = try ConversionPlan(format: jpeg, options: CompressionOptions(preset: .smaller),
+                                              directory: root.appendingPathComponent("expected")).write(chosen.url)
             expect(try Data(contentsOf: actual) == Data(contentsOf: expected),
                    "开始后改变质量不会更改已经固定的批次参数")
             let size = Int64(try actual.resourceValues(forKeys: [.fileSizeKey]).fileSize!)
@@ -79,7 +80,8 @@ enum TaskOptionsProbe {
             retry.retryFailed()
             try await wait(retry)
             let recovered = retry.results.first { $0.source == broken }!.output!
-            let expectedRetry = try Engine.convert(source: broken, format: jpeg, to: root.appendingPathComponent("expected-retry"), options: CompressionOptions(preset: .smaller)) { _ in }
+            let expectedRetry = try ConversionPlan(format: jpeg, options: CompressionOptions(preset: .smaller),
+                                                   directory: root.appendingPathComponent("expected-retry")).write(broken)
             expect(retry.results.count == 2 && retry.results.allSatisfy(\.ok) && recovered.pathExtension == "jpg" && recovered.deletingLastPathComponent().lastPathComponent == "retry",
                    "重试保持原选择范围、格式和目录")
             expect(try Data(contentsOf: recovered) == Data(contentsOf: expectedRetry), "重试沿用最初质量而非当前质量")

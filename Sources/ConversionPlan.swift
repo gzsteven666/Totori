@@ -6,7 +6,7 @@ import ImageIO
 /// 按引擎分三条串行队列：图片/压缩包、音视频（ffmpeg）、文档（LibreOffice）。
 /// 同类批次排队，批内只对独立的单帧图片和纯音频开放有限并发。
 /// 不同类任务互不等待，一个长视频不会再卡住后面的图片转换（见基准）。
-/// 同名避让不再靠整体串行保证，而是在 `Engine.convert` 发布输出时原子占用文件名。
+/// 同名避让不再靠整体串行保证，而是在 `ConversionPlan.write` 发布输出时原子占用文件名。
 struct ConversionPlan: Sendable {
     let format: OutputFormat
     var options: CompressionOptions = .none
@@ -31,8 +31,7 @@ struct ConversionPlan: Sendable {
         let cancellation = ConversionCancellation.current
         try cancellation?.check()
         return try Self.queue(for: source).sync {
-            try Engine.convert(source: source, format: format, to: directory ?? source.deletingLastPathComponent(),
-                               stripMetadata: stripMetadata, options: options, cancellation: cancellation) { _ in }
+            try write(source, cancellation: cancellation)
         }
     }
 
@@ -113,10 +112,8 @@ struct ConversionPlan: Sendable {
                         try cancellation.check()
                         let before = byteCount(url)
                         if compress && before == nil { throw ConversionError.failed("读不到文件大小：\(url.lastPathComponent)") }
-                        let output = try Engine.convert(source: url, format: format,
-                            to: directory ?? url.deletingLastPathComponent(), stripMetadata: stripMetadata,
-                            options: options, cancellation: cancellation, images: images,
-                            preparedImage: prepared[offset], preparedDocument: documents?.take(url)) { value in
+                        let output = try write(url, cancellation: cancellation, images: images,
+                                               preparedImage: prepared[offset], preparedDocument: documents?.take(url)) { value in
                             lock.lock()
                             defer { lock.unlock() }
                             fractions[offset] = max(fractions[offset], min(1, value))

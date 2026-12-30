@@ -136,9 +136,8 @@ private func runChecks() {
         if let size = CommandLine.value(after: "--max-side").flatMap(Int.init), (1...32768).contains(size) { options.maxSide = CGFloat(size) }
         let start = DispatchTime.now().uptimeNanoseconds
         do {
-            let output = try Engine.convert(source: source, format: format, to: directory,
-                                            stripMetadata: args.contains("--strip"),
-                                            options: options) { _ in }
+            let output = try ConversionPlan(format: format, options: options,
+                                            directory: directory, stripMetadata: args.contains("--strip")).write(source)
             let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
             print("完成：\(output.path)（\(String(format: "%.6f", elapsed)) 秒）")
             exit(0)

@@ -26,7 +26,7 @@ enum DocumentPDFProbe {
             let wide = try source ?? makeWorkbook(in: root, rows: 6)
             let bytes = try Data(contentsOf: wide)
             let pdf = FormatCatalog.documents.first { $0.ext == "pdf" }!
-            let original = try Engine.convert(source: wide, format: pdf, to: root.appendingPathComponent("original")) { _ in }
+            let original = try ConversionPlan(format: pdf, directory: root.appendingPathComponent("original")).write(wide)
             let originalPDF = PDFDocument(url: original)!
             expect(originalPDF.pageCount > 1, "默认保留原表分页")
             if source == nil { expect(originalPDF.string?.contains("中文字体测试") == true, "默认导出包含正确中文") }
@@ -52,7 +52,8 @@ enum DocumentPDFProbe {
             var options = CompressionOptions.none
             options.spreadsheetPDFLayout = .fitWidth
             let tall = try makeWorkbook(in: root, rows: 160)
-            let longPDF = try Engine.convert(source: tall, format: pdf, to: root.appendingPathComponent("tall"), options: options) { _ in }
+            let longPDF = try ConversionPlan(format: pdf, options: options,
+                                             directory: root.appendingPathComponent("tall")).write(tall)
             expect((PDFDocument(url: longPDF)?.pageCount ?? 0) > 1, "长表保留纵向分页，没有压成一张长页")
 
             let legacyDir = root.appendingPathComponent("legacy")
@@ -62,7 +63,8 @@ enum DocumentPDFProbe {
                 let converted = try Shell.run(soffice, ["-env:UserInstallation=\(profile)", "--headless", "--convert-to", "xls:MS Excel 97", "--outdir", legacyDir.path, wide.path], timeout: 60)
                 let legacy = legacyDir.appendingPathComponent(wide.deletingPathExtension().lastPathComponent + ".xls")
                 expect(converted.status == 0 && fm.fileExists(atPath: legacy.path), "生成 XLS 合成兼容样本")
-                let legacyPDF = try Engine.convert(source: legacy, format: pdf, to: root.appendingPathComponent("xls-fit"), options: options) { _ in }
+                let legacyPDF = try ConversionPlan(format: pdf, options: options,
+                                                   directory: root.appendingPathComponent("xls-fit")).write(legacy)
                 expect(PDFDocument(url: legacyPDF)?.pageCount == 1, "XLS 也支持适配页宽")
             } else { expect(false, "缺少 LibreOffice，无法验证 XLS") }
 
@@ -73,7 +75,7 @@ enum DocumentPDFProbe {
             model.add(urls: [text])
             model.selectedFormat = pdf
             expect(!model.supportsSpreadsheetPDFLayout, "非 Excel 文件不显示页宽选项")
-            let textPDF = try Engine.convert(source: text, format: pdf, to: root.appendingPathComponent("text")) { _ in }
+            let textPDF = try ConversionPlan(format: pdf, directory: root.appendingPathComponent("text")).write(text)
             expect(PDFDocument(url: textPDF)?.string?.contains("中文字体测试") == true, "文本文档共用中文字体配置")
         } catch { failed += 1; print("FAIL \(error)") }
         print("RESULT \(passed) passed, \(failed) failed")

@@ -218,7 +218,7 @@ enum Properties {
                 "-disposition:a", "+0", "-disposition:s", "+0",
                 "-bsf:v", "setts=pts=PTS-\(step):dts=DTS-\(step)", drift.path])
             guard shift.status == 0 else { throw ConversionError.failed(shift.stderr) }
-            let output = try Engine.convert(source: drift, format: mkv, to: root) { _ in }
+            let output = try ConversionPlan(format: mkv, directory: root).write(drift)
             let expected = try timestamps(drift), saved = try timestamps(output)
             guard expected.count == 120, expected == saved else {
                 throw ConversionError.failed("重编码视频帧时间不同 \(step) \(expected.count) → \(saved.count)")
@@ -241,7 +241,7 @@ enum Properties {
                 "-vf", filter, "-enc_time_base:v","1/1000", "-fps_mode:v","passthrough", "-c:v","libx264",
                 "-disposition:a","+0", "-disposition:s","+0",gap.path])
             guard makeGap.status == 0 else { throw ConversionError.failed(makeGap.stderr) }
-            let output = try Engine.convert(source: gap, format: mkv, to: root) { _ in }
+            let output = try ConversionPlan(format: mkv, directory: root).write(gap)
             let baseline = root.appendingPathComponent("参考-\(frames).mkv")
             let encode = try Shell.run(ffmpeg, ["-v","error","-i",gap.path,"-map","0:V:0","-c:v","libx264",
                 "-preset","veryfast","-crf","22",baseline.path])
@@ -263,7 +263,7 @@ enum Properties {
                     "-fps_mode:v","passthrough","-enc_time_base:v","1/1000",
                     "-disposition:a","+0","-disposition:s","+0",clip.path])
                 guard sample.status == 0 else { throw ConversionError.failed(sample.stderr) }
-                let output = try Engine.convert(source: clip, format: mkv, to: root) { _ in }
+                let output = try ConversionPlan(format: mkv, directory: root).write(clip)
                 let times = try timestamps(clip)
                 guard times.contains(bias == "0.5" ? 501 : 500), try timestamps(output) == times else {
                     throw ConversionError.failed("半毫秒取整改变了帧时间 \(ticks) \(bias)")
@@ -427,7 +427,7 @@ enum Properties {
         }
         let original = try inputs.map { try Data(contentsOf: $0) }
         let reference = try inputs.map { source in
-            let out = try Engine.convert(source: source, format: format, to: root.appendingPathComponent("串行")) { _ in }
+            let out = try ConversionPlan(format: format, directory: root.appendingPathComponent("串行")).write(source)
             return try Data(contentsOf: out)
         }
         for n in [1,2,3,4,5,9,13] {
@@ -536,7 +536,7 @@ enum Properties {
         let results = audioPlan.batch(group)
         precondition(results.map(\.source) == group && results[2].error != nil)
         for item in results where item.source != broken {
-            let reference = try Engine.convert(source: item.source, format: format, to: dir) { _ in }
+            let reference = try ConversionPlan(format: format, directory: dir).write(item.source)
             let expected = try Data(contentsOf: reference)
             guard let file = item.output, try Data(contentsOf: file) == expected else {
                 throw ConversionError.failed("音频串并行不一致 " + item.source.lastPathComponent)
@@ -584,7 +584,7 @@ enum Properties {
             for ext in ["jpg","png"] {
                 let format = FormatCatalog.documents.first { $0.ext == ext }!
                 var values = [Double]()
-                let output = try Engine.convert(source: source, format: format, to: root) { values.append($0) }
+                let output = try ConversionPlan(format: format, directory: root).write(source) { values.append($0) }
                 precondition(values == values.sorted() && values.last == 1, "\(count) \(values)")
                 let images = count == 1 ? [output] : try fm.contentsOfDirectory(at: output, includingPropertiesForKeys: nil)
                 precondition(images.count == count)
@@ -598,7 +598,7 @@ enum Properties {
                 let cancel = ConversionCancellation()
                 let before = try fm.contentsOfDirectory(atPath: root.path).sorted()
                 do {
-                    _ = try Engine.convert(source: source, format: format, to: root, cancellation: cancel) { value in
+                    _ = try ConversionPlan(format: format, directory: root).write(source, cancellation: cancel) { value in
                         if value > 0.05 { cancel.cancel() }
                     }
                     preconditionFailure("cancelled pages published")
@@ -937,14 +937,14 @@ enum Properties {
                     try compare(image, "清元数据")
                     try compare(baked, "方向校正")
                     if let webp, depth == 8, space == CGColorSpace.sRGB {
-                        let output = try Engine.convert(source: url, format: webp, to: root) { _ in }
+                        let output = try ConversionPlan(format: webp, directory: root).write(url)
                         let source = CGImageSourceCreateWithURL(output as CFURL, nil)
                         try compare(source.flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }, "WebP", lossy: true)
                     }
                 }
                 let original = try Data(contentsOf: url)
-                let output = try Engine.convert(source: url, format: FormatCatalog.images.first { $0.ext == "tiff" }!,
-                                                to: root) { _ in }
+                let output = try ConversionPlan(format: FormatCatalog.images.first { $0.ext == "tiff" }!,
+                                                directory: root).write(url)
                 let after = try Data(contentsOf: url)
                 precondition(original == after && CGImageSourceCreateWithURL(output as CFURL, nil) != nil)
             }

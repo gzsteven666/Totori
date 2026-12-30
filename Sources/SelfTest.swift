@@ -92,8 +92,7 @@ final class SelfTest {
     private func convert(_ input: URL, _ ext: String, in dir: URL? = nil, strip: Bool = false,
                          options: CompressionOptions = .none) throws -> URL {
         let target = try format(FormatCatalog.kind(of: input), ext)
-        return try Engine.convert(source: input, format: target, to: dir ?? outDir,
-                                  stripMetadata: strip, options: options) { _ in }
+        return try ConversionPlan(format: target, options: options, directory: dir ?? outDir, stripMetadata: strip).write(input)
     }
 
     // MARK: - 样本

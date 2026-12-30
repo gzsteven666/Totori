@@ -36,12 +36,7 @@ extension Engine {
         }
     }
 
-    static func convertImage(source: URL, image: CGImageSource? = nil,
-                                     ext: String,
-                                     destination: URL,
-                                     stripMetadata: Bool,
-                                     options: CompressionOptions,
-                                     progress: @escaping (Double) -> Void) throws {
+    func convertImage(_ image: CGImageSource?, stripMetadata: Bool) throws {
         progress(0.05)
 
         guard let imageSource = image ?? CGImageSourceCreateWithURL(source as CFURL, nil),
@@ -51,8 +46,8 @@ extension Engine {
 
         // 只生成一次缩略图。直接交给目标编码器，省去中间 PNG 的压缩和再次解码。
         let pixelOnly = ["avif", "jp2"].contains(ext)
-        let thumb = downscaled(imageSource, maxSide: options.maxSide)
-            ?? ((pixelOnly || ext == "webp") ? orientationBaked(imageSource) : nil)
+        let thumb = Self.downscaled(imageSource, maxSide: options.maxSide)
+            ?? ((pixelOnly || ext == "webp") ? Self.orientationBaked(imageSource) : nil)
         if ext == "webp" {
             guard let cwebp = Shell.which("cwebp") else {
                 throw ConversionError.toolMissing("需要 cwebp 才能输出 WebP（brew install webp）")
@@ -75,7 +70,7 @@ extension Engine {
                 progress(1)
                 return
             }
-            try writeImage(imageSource: imageSource, thumbnail: thumb, to: temp, type: UTType.png.identifier,
+            try Self.writeImage(imageSource: imageSource, thumbnail: thumb, to: temp, type: UTType.png.identifier,
                            quality: 1.0, flattened: stripMetadata)
             progress(0.4)
             let result = try encode(temp)
@@ -87,7 +82,7 @@ extension Engine {
         }
 
         let type = FormatCatalog.imageIdentifier(ext) ?? UTType.png.identifier
-        try writeImage(imageSource: imageSource, thumbnail: thumb, to: destination, type: type,
+        try Self.writeImage(imageSource: imageSource, thumbnail: thumb, to: destination, type: type,
                        quality: options.jpegQuality, flattened: stripMetadata,
                        decodedPixels: pixelOnly)
         progress(1.0)

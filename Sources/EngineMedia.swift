@@ -8,11 +8,7 @@ extension Engine {
     /// ffmpeg 连续这么多秒没有推进输出时间，就判定卡死并中止。
     static let mediaStallTimeout: TimeInterval = 120
 
-    static func convertMedia(source: URL,
-                                     format: OutputFormat,
-                                     destination: URL,
-                                     options: CompressionOptions,
-                                     progress: @escaping (Double) -> Void) throws {
+    func convertMedia() throws {
         guard let ffmpeg = Shell.which("ffmpeg") else {
             throw ConversionError.toolMissing("需要 ffmpeg（brew install ffmpeg）")
         }
@@ -24,9 +20,9 @@ extension Engine {
            let file = try? AVAudioFile(forReading: source), file.fileFormat.streamDescription.pointee.mFormatID == kAudioFormatLinearPCM,
            file.length > 0, file.fileFormat.sampleRate > 0 {
             info = MediaProbe(duration: Double(file.length) / file.fileFormat.sampleRate)
-        } else { info = try probeMedia(source) }
+        } else { info = try Self.probeMedia(source) }
         let container = format.outputExtension
-        let multi = multiTrackContainers.contains(container)
+        let multi = Self.multiTrackContainers.contains(container)
         let subtitles = multi ? try info.subtitleMapping(container) : []
         let duration = info.duration
         progress(0.02)
@@ -35,7 +31,7 @@ extension Engine {
         var args = ["-hide_banner", "-nostdin", "-y"]
         if !copy.video && info.useHardwareDecode(for: format.ext) { args += ["-hwaccel", "auto"] }
         args += ["-i", source.path]
-        args += streamMapping(for: format.ext)
+        args += Self.streamMapping(for: format.ext)
 
         // GIF 动图转视频：H.264/HEVC/VP9 要求宽高为偶数、4:2:0 采样；透明处会变成黑底
         if ext == "gif", multi {
@@ -48,11 +44,11 @@ extension Engine {
             if copy.video {
                 args += ["-c:v", "copy"]
             } else if container == "mkv" {
-                args += videoArguments(for: container, crf: options.videoCRF)
-                if info.videoCodec != nil { args += try mkvTiming(source, rate: info.frameRate) }
+                args += Self.videoArguments(for: container, crf: options.videoCRF)
+                if info.videoCodec != nil { args += try Self.mkvTiming(source, rate: info.frameRate) }
             } else {
                 let hevc = format.ext == "hevc"
-                let rate = videoBitrate(options, probe: info, bitsPerPixel: hevc ? 0.06 : (mov ? 0.13 : 0.1),
+                let rate = Self.videoBitrate(options, probe: info, bitsPerPixel: hevc ? 0.06 : (mov ? 0.13 : 0.1),
                                         fallback: hevc ? "4M" : (mov ? "8M" : "6M"))
                 args += hevc ? ["-c:v", "hevc_videotoolbox", "-tag:v", "hvc1"] : ["-c:v", "h264_videotoolbox"]
                 args += ["-b:v", rate]
@@ -70,12 +66,12 @@ extension Engine {
             // 随包的精简版 ffmpeg 没有 PNG 编码器，所以先存一张 RGB 无损 TIFF（ImageIO 读不了 ffmpeg 默认的 YCbCr TIFF），再转成目标格式。
             args += ["-vf", "thumbnail=n=60", "-frames:v", "1", "-update", "1", "-c:v", "tiff", "-pix_fmt", "rgb24"]
         case "avi", "wmv", "webm":
-            args += videoArguments(for: format.ext)
+            args += Self.videoArguments(for: format.ext)
         case "gif":
             args += ["-vf", "fps=12,scale=480:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse",
                      "-loop", "0"]
         case let ext where FormatCatalog.audioOutputExts.contains(ext):
-            args += ["-vn"] + audioArguments(for: format.ext, trimming: false)
+            args += ["-vn"] + Self.audioArguments(for: format.ext, trimming: false)
         default:
             throw ConversionError.unsupported("暂不支持输出为 \(format.name)")
         }
@@ -84,20 +80,20 @@ extension Engine {
         let frame = destination.deletingLastPathComponent().appendingPathComponent("frame-\(UUID().uuidString).tiff")
         let output = isCover ? frame : destination
         defer { if isCover { try? FileManager.default.removeItem(at: frame) } }
-        let result = try runMedia(args + subtitles, cleanup: { try? FileManager.default.removeItem(at: output) }) {
-            try encode(ffmpeg, $0, to: output, duration: duration,
+        let result = try Self.runMedia(args + subtitles, cleanup: { try? FileManager.default.removeItem(at: output) }) {
+            try Self.encode(ffmpeg, $0, to: output, duration: duration,
                        preserveTiming: container == "mkv" && !copy.video, progress: progress)
         }
         guard result.status == 0, FileManager.default.fileExists(atPath: output.path) else {
-            throw ConversionError.failed(mediaError(result.stderr, isCover: isCover))
+            throw ConversionError.failed(Self.mediaError(result.stderr, isCover: isCover))
         }
         if multi {
-            let saved = try probeMedia(output)
+            let saved = try Self.probeMedia(output)
             guard info.matchesTracks(saved, copied: copy) else {
                 throw ConversionError.failed("输出轨道校验失败，未发布文件。请尝试 MKV 或检查源文件")
             }
         }
-        if isCover { try writeCoverFrame(frame, to: destination) }
+        if isCover { try Self.writeCoverFrame(frame, to: destination) }
         progress(1.0)
     }
 

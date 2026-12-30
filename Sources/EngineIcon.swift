@@ -14,22 +14,21 @@ extension Engine {
     /// 图片转 ICO / ICNS：按 EXIF 方向摆正，等比缩放后居中放进透明正方形（不裁切、不拉伸），
     /// 一次写入多个尺寸，系统按显示大小自动挑选。
     /// - Throws: 读不出图片或写出失败时抛出 `ConversionError`。
-    static func convertIcon(source: URL, ext: String, destination: URL,
-                            progress: @escaping (Double) -> Void) throws {
+    func convertIcon() throws {
         progress(0.05)
-        let sizes = ext == "ico" ? icoSizes : icnsSizes
+        let sizes = ext == "ico" ? Self.icoSizes : Self.icnsSizes
         guard let input = CGImageSourceCreateWithURL(source as CFURL, nil) else {
             throw ConversionError.failed("无法读取图片")
         }
         // 按最大尺寸取一张已摆正方向的图，后面各尺寸都从它缩小
-        guard let image = downscaled(input, maxSide: CGFloat(sizes.max()!)) else {
+        guard let image = Self.downscaled(input, maxSide: CGFloat(sizes.max()!)) else {
             throw ConversionError.failed("无法读取图片")
         }
         let type = ext == "ico" ? "com.microsoft.ico" : "com.apple.icns"
-        try writeFrames(to: destination, type: type, count: sizes.count) { output in
+        try Self.writeFrames(to: destination, type: type, count: sizes.count) { output in
             for (index, size) in sizes.enumerated() {
                 try ConversionCancellation.current?.check()
-                guard let square = squareIcon(image, size: size) else {
+                guard let square = Self.squareIcon(image, size: size) else {
                     throw ConversionError.failed("生成 \(size)×\(size) 图标失败")
                 }
                 CGImageDestinationAddImage(output, square, nil)

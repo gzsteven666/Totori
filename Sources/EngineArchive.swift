@@ -21,30 +21,29 @@ extension Engine {
     /// 不是 tar 的单个压缩文件（notes.txt.gz）bsdtar 不认，按单文件解压。
     /// - Returns: 实际产出的路径。单个压缩文件解压时是还原出的文件（不是文件夹）。
     /// - Throws: 解包失败（损坏、加密、格式不支持）或打包失败时抛出 `ConversionError`。
-    static func convertArchiveContents(source: URL, formatExt: String, destination: URL,
-                                       progress: @escaping (Double) -> Void) throws -> URL {
+    func convertArchiveContents() throws -> URL {
         progress(0.05)
         let workspace = destination.deletingLastPathComponent()
-        let base = archiveBaseName(source)
+        let base = Self.archiveBaseName(source)
         // 先解到暂存区里的同名位置；解压就直接用它，重新打包则以它为内容
-        let unpacked = formatExt == "extract" ? destination
+        let unpacked = format.ext == "extract" ? destination
             : workspace.appendingPathComponent("unpacked-\(UUID().uuidString)", isDirectory: true)
                 .appendingPathComponent(base)
         try FileManager.default.createDirectory(at: unpacked.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let content = try unpack(source, to: unpacked)
-        progress(formatExt == "extract" ? 1 : 0.6)
-        guard formatExt != "extract" else { return content }
+        let content = try Self.unpack(source, to: unpacked)
+        progress(format.ext == "extract" ? 1 : 0.6)
+        guard format.ext != "extract" else { return content }
 
         let parent = content.deletingLastPathComponent()
-        switch formatExt {
+        switch format.ext {
         case "repack":
-            try convertArchive(source: content, destination: destination) { _ in }
+            try Self.convertArchive(source: content, destination: destination) { _ in }
         case "tgz":
             guard let bsdtar = Shell.which("bsdtar") else { throw ConversionError.toolMissing("系统缺少 bsdtar") }
             let result = try Shell.run(bsdtar, ["-czf", destination.path, "-C", parent.path, content.lastPathComponent])
             guard result.status == 0 else { throw ConversionError.failed("打包失败：\(result.stderr.suffix(200))") }
         default:
-            throw ConversionError.unsupported("暂不支持输出为 \(formatExt)")
+            throw ConversionError.unsupported("暂不支持输出为 \(format.ext)")
         }
         try? FileManager.default.removeItem(at: parent)
         progress(1)
