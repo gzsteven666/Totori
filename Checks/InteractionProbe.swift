@@ -18,6 +18,14 @@ enum InteractionProbe {
         }
         let preservedNames = ["totori.theme", "totori.convertQuality", "totori.compressPreset", "totori.shelfOrigin", "totori.shelfPinned"]
         let preserved = preservedNames.map { String(describing: defaults.object(forKey: $0)) }
+        var changes = 0
+        let token = KeyMap.shared.objectWillChange.sink { changes += 1 }
+        KeyMap.resetToDefaults()
+        KeyMap.toggle(.shift, for: .convert)
+        expect(changes == 1 && KeyMap.shared[.convert] == [.shift], "锁定最后一键不触发多余刷新")
+        KeyMap.toggle(.control, for: .convert)
+        expect(changes == 2 && KeyMap.shared[.convert] == [.shift,.control], "三个入口同步读取新增的备用键")
+        token.cancel()
         KeyMap.resetToDefaults()
 
         expect(FileListKeyAction.action(keyCode: 49, modifiers: []) == .preview, "列表空格触发预览")
@@ -62,11 +70,11 @@ enum InteractionProbe {
         KeyMap.toggle(.shift, for: .actions)
         expect(KeyMap.conflicts.contains { $0.key == .shift && $0.owners == [.actions, .convert] }, "重复绑定给出准确归属与优先级")
         expect(KeyMap.resolvedMode(for: .maskShift) == .actions, "重复绑定提示与运行时触发一致")
-        expect(KeyMap.effectiveKey(for: .convert) == nil && KeyMap.conversionDragHint.contains("占用"),
+        expect(KeyMap.effectiveKey(for: .convert) == nil && KeyMap.shared.conversionDragHint.contains("占用"),
                "全部转换键被占用时主窗口提示冲突而非误导")
         KeyMap.toggle(.option, for: .convert)
         KeyMap.toggle(.option, for: .tools)
-        expect(KeyMap.effectiveKey(for: .convert) == .option && KeyMap.conversionDragHint.contains("Option"),
+        expect(KeyMap.effectiveKey(for: .convert) == .option && KeyMap.shared.conversionDragHint.contains("Option"),
                "主窗口选择实际可触发的替代键")
         KeyMap.toggle(.control, for: .actions)
         expect(KeyMap.keys(for: .actions) == [.shift], "先添加替代键再移除旧键可完成重新绑定")

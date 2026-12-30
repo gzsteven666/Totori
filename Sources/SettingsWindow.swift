@@ -15,7 +15,7 @@ struct SettingsView: View {
     @AppStorage("totori.compressPreset") private var compressPreset: String = CompressionPreset.balanced.rawValue
     @AppStorage("totori.convertQuality") private var convertQuality: String = ""
 
-    @State private var bindings = Dictionary(uniqueKeysWithValues: FanMode.allCases.map { ($0, KeyMap.keys(for: $0)) })
+    @ObservedObject private var shortcuts = KeyMap.shared
     @State private var shortcutNotice: String?
     @State private var category: SettingsCategory = .operation
     @State private var showsModifierHelp = false
@@ -47,9 +47,6 @@ struct SettingsView: View {
         .frame(width: 600, height: 640)
         .tint(Palette.brand)
         .accentColor(Palette.brand)
-        .onReceive(NotificationCenter.default.publisher(for: KeyMap.didChange)) { _ in
-            bindings = Dictionary(uniqueKeysWithValues: FanMode.allCases.map { ($0, KeyMap.keys(for: $0)) })
-        }
     }
 
     // MARK: 操作
@@ -65,7 +62,7 @@ struct SettingsView: View {
                             .font(.system(size: Palette.TypeSize.label, weight: .medium))
                             .frame(width: 68, alignment: .leading)
                         ForEach(WheelKey.allCases) { key in
-                            let keys = bindings[mode] ?? KeyMap.keys(for: mode)
+                            let keys = shortcuts[mode]
                             let bound = keys.contains(key)
                             let lastKey = bound && keys.count == 1
                             Button {

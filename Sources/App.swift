@@ -142,7 +142,7 @@ struct ShowMainWindowButton: View {
 
 struct MenuBarContent: View {
     @ObservedObject var model: AppModel
-    @State private var bindings = Dictionary(uniqueKeysWithValues: FanMode.allCases.map { ($0, KeyMap.keys(for: $0)) })
+    @ObservedObject private var shortcuts = KeyMap.shared
 
     var body: some View {
         if model.isConverting {
@@ -171,8 +171,8 @@ struct MenuBarContent: View {
             .keyboardShortcut(",", modifiers: .command)
 
         Menu("拖拽快捷键") {
-            ForEach([FanMode.convert, .tools, .actions]) { mode in
-                let bound = bindings[mode] ?? KeyMap.keys(for: mode)
+            ForEach(FanMode.allCases) { mode in
+                let bound = shortcuts[mode]
                 Menu("\(mode.title)：\(bound.map(\.symbol).sorted().joined())") {
                     ForEach(WheelKey.allCases) { key in
                         Button {
@@ -193,9 +193,6 @@ struct MenuBarContent: View {
             }
             Button("恢复默认快捷键") { KeyMap.resetToDefaults() }.disabled(KeyMap.isDefault)
             Text("任意一个已选按键即可；每类至少保留一个")
-        }
-        .onReceive(NotificationCenter.default.publisher(for: KeyMap.didChange)) { _ in
-            bindings = Dictionary(uniqueKeysWithValues: FanMode.allCases.map { ($0, KeyMap.keys(for: $0)) })
         }
 
         Menu("滚轮外观") {

@@ -14,7 +14,7 @@ struct ContentView: View {
     @State private var previewURL: URL?
     @State private var previewItems: [URL] = []
     @State private var fileListFocusRequest = 0
-    @State private var dragShortcutHint = KeyMap.conversionDragHint
+    @ObservedObject private var shortcuts = KeyMap.shared
     @AppStorage("totori.convertQuality") private var convertQuality = ""
     @AppStorage("totori.theme") private var theme: FanTheme = .forest
 
@@ -53,9 +53,6 @@ struct ContentView: View {
             return true
         }
         .background(Palette.canvas)
-        .onReceive(NotificationCenter.default.publisher(for: KeyMap.didChange)) { _ in
-            dragShortcutHint = KeyMap.conversionDragHint
-        }
         .onReceive(model.$files) { files in
             selection.prune(files.map(\.id))
             guard !previewItems.isEmpty || previewURL != nil else { return }
@@ -140,7 +137,7 @@ struct ContentView: View {
             }
             Button("选择文件…") { choose() }
                 .buttonStyle(BrandPrimaryButtonStyle()).accessibilityIdentifier("import.choose")
-            Text(dragShortcutHint)
+            Text(shortcuts.conversionDragHint)
                 .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
             Spacer(minLength: 12)
         }

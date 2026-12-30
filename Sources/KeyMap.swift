@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 
 /// 偏好里的掩码与系统按键标志不同。位值固定，不能随菜单显示顺序改变。
 enum WheelKey: String, CaseIterable, Identifiable {
@@ -35,9 +36,14 @@ enum WheelKey: String, CaseIterable, Identifiable {
     }
 }
 
-enum KeyMap {
+/// 菜单、设置和主窗口订阅同一个偏好源，不另存快捷键副本。
+final class KeyMap: ObservableObject {
     private static let defaults = UserDefaults.standard
     static let didChange = Notification.Name("TotoriKeyBindingsDidChange")
+    static let shared = KeyMap()
+    let objectWillChange = NotificationCenter.default.publisher(for: KeyMap.didChange).map { _ in () }
+    subscript(_ mode: FanMode) -> Set<WheelKey> { Self.keys(for: mode) }
+
     /// 与运行时保持同一优先级；旧的重复绑定继续工作，设置页会解释结果。
     static let priority: [FanMode] = [.actions, .tools, .convert]
 
@@ -59,12 +65,7 @@ enum KeyMap {
 
     static func toggle(_ key: WheelKey, for mode: FanMode) {
         var current = keys(for: mode)
-        if current.contains(key) {
-            guard current.count > 1 else { return }   // 不允许清空
-            current.remove(key)
-        } else {
-            current.insert(key)
-        }
+        current.formSymmetricDifference([key])
         setKeys(current, for: mode)
     }
 
@@ -83,8 +84,8 @@ enum KeyMap {
         WheelKey.allCases.first { resolvedMode(for: $0.flag) == mode }
     }
 
-    static var conversionDragHint: String {
-        if let key = effectiveKey(for: .convert) {
+    var conversionDragHint: String {
+        if let key = Self.effectiveKey(for: .convert) {
             return "拖动文件时按住 \(key.displayName)，呼出格式花瓣"
         }
         return "转换快捷键被其他花瓣占用，请在设置中调整"
