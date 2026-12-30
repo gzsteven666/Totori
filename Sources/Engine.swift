@@ -27,11 +27,11 @@ struct Engine {
         }
         deinit { try? FileManager.default.removeItem(at: root) }
 
-        func finish(_ result: URL, named name: String? = nil) throws -> URL {
+        func finish(_ result: URL, named name: String? = nil, companions: [String] = []) throws -> URL {
             try ConversionCancellation.current?.check()
             let preferred = directory.appendingPathComponent(name ?? result.lastPathComponent,
                                                              isDirectory: result.hasDirectoryPath)
-            return try Engine.publish(result, as: preferred, workspace: self)
+            return try Engine.publish(result, as: preferred, workspace: self, companions: companions)
         }
     }
 
@@ -48,10 +48,12 @@ struct Engine {
     private static let fallbackLock = NSLock()
 
     /// fileExists 会跟随链接，断开的链接仍然占名。
-    static func byteCount(_ url: URL) -> Int64? {
+    private static func entry(_ url: URL) -> stat? {
         var info = stat()
-        return lstat(url.path, &info) == 0 ? info.st_size : nil
+        return lstat(url.path, &info) == 0 ? info : nil
     }
+
+    static func byteCount(_ url: URL) -> Int64? { entry(url)?.st_size }
 
     private static func occupied(_ url: URL) -> Bool { byteCount(url) != nil }
 
@@ -80,23 +82,58 @@ struct Engine {
         }
     }
 
-    /// 暂存目录在目标卷上。先原子移入，只有重名时才查询文件类型并计算编号。
-    static func publish(_ pending: URL, as preferred: URL, workspace: Workspace? = nil) throws -> URL {
-        let source = pending.path
+    /// 暂存目录在目标卷上。断链、目录和并发写入的同名文件都不能替换。
+    private static func moveExclusive(_ pending: URL, to target: URL) throws -> Bool {
+        if Darwin.renamex_np(pending.path, target.path, UInt32(RENAME_EXCL)) == 0 { return true }
+        let code = errno
+        switch code {
+        case EEXIST, EISDIR, ENOTEMPTY: return false
+        case ENOTDIR where occupied(target): return false
+        case ENOTSUP, EOPNOTSUPP:
+            return try fallbackLock.withLock {
+                guard !occupied(target) else { return false }
+                try FileManager.default.moveItem(at: pending, to: target)
+                return true
+            }
+        default:
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [NSFilePathErrorKey: target.path])
+        }
+    }
+
+    /// 附件与主文件共用一个编号。逐项独占移动，主文件最后出现，竞争失败时先还原本组。
+    static func publish(_ pending: URL, as preferred: URL, workspace: Workspace? = nil,
+                        companions: [String] = []) throws -> URL {
         func move(to target: URL) throws -> Bool {
-            if Darwin.renamex_np(source, target.path, UInt32(RENAME_EXCL)) == 0 { return true }
-            let code = errno
-            switch code {
-            case EEXIST, EISDIR, ENOTEMPTY: return false
-            case ENOTDIR where occupied(target): return false
-            case ENOTSUP, EOPNOTSUPP:
-                return try fallbackLock.withLock {
-                    guard !occupied(target) else { return false }
-                    try FileManager.default.moveItem(at: pending, to: target)
-                    return true
+            guard !companions.isEmpty else { return try moveExclusive(pending, to: target) }
+            try ConversionCancellation.current?.check()
+            guard !occupied(target) else { return false }
+            let files = companions.map { (pending.deletingPathExtension().appendingPathExtension($0),
+                                          target.deletingPathExtension().appendingPathExtension($0)) }
+            guard !files.contains(where: { occupied($0.1) }) else { return false }
+            var moved: [(URL, URL, stat)] = []
+            do {
+                for (source, dest) in files {
+                    guard let key = entry(source) else { throw ConversionError.failed("暂存的字幕文件不存在") }
+                    guard try moveExclusive(source, to: dest) else { break }
+                    moved.append((source, dest, key))
                 }
-            default:
-                throw NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [NSFilePathErrorKey: target.path])
+                if moved.count == files.count, try moveExclusive(pending, to: target) { return true }
+            } catch {
+                try restore()
+                throw error
+            }
+            try restore()
+            return false
+
+            func restore() throws {
+                for (source, dest, before) in moved.reversed() {
+                    guard let current = entry(dest), current.st_dev == before.st_dev, current.st_ino == before.st_ino,
+                          current.st_mtimespec.tv_sec == before.st_mtimespec.tv_sec,
+                          current.st_mtimespec.tv_nsec == before.st_mtimespec.tv_nsec, current.st_size == before.st_size,
+                          try moveExclusive(dest, to: source) else {
+                        throw ConversionError.failed("同名字幕已变化，无法撤回：\(dest.lastPathComponent)")
+                    }
+                }
             }
         }
         if try move(to: preferred) { return preferred }

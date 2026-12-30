@@ -887,6 +887,38 @@ enum Properties {
                 if n == 8 { try fm.removeItem(at: root.appendingPathComponent(stem + " 4" + suffix)) }
             }
         }
+        // 视频、任一字幕、断链或同名目录占用名字时，整组一起跳号。
+        let suffixes = ["1.eng.srt", "2.zho.ass"]
+        for mask in 0..<8 {
+            let dir = root.appendingPathComponent("成组 \(mask)")
+            let stage = try Engine.Workspace(dir)
+            let base = "片段.v2"
+            let movie = stage.root.appendingPathComponent(base + ".avi")
+            let files = ["avi"] + suffixes
+            for (i, ext) in files.enumerated() {
+                try Data([UInt8(i)]).write(to: stage.root.appendingPathComponent(base + "." + ext))
+                if mask & (1 << i) != 0 {
+                    let other = dir.appendingPathComponent(base + "." + ext)
+                    if i == 0 { try Data([9]).write(to: other) }
+                    if i == 1 { try fm.createSymbolicLink(atPath: other.path, withDestinationPath: "missing") }
+                    if i == 2 { try fm.createDirectory(at: other, withIntermediateDirectories: false) }
+                }
+            }
+            let result = try stage.finish(movie, companions: suffixes)
+            let wanted = mask == 0 ? base : base + " 2"
+            precondition(result.lastPathComponent == wanted + ".avi")
+            for (i, ext) in files.enumerated() {
+                let bytes = try Data(contentsOf: dir.appendingPathComponent(wanted + "." + ext))
+                precondition(bytes == Data([UInt8(i)]))
+                let old = dir.appendingPathComponent(base + "." + ext)
+                if mask != 0 { precondition((Engine.byteCount(old) != nil) == (mask & (1 << i) != 0)) }
+            }
+            let first = stage.root.appendingPathComponent(base + "." + suffixes[0])
+            try Data([7]).write(to: first)
+            let missing = try? stage.finish(movie, companions: suffixes)
+            let restored = try Data(contentsOf: first)
+            precondition(missing == nil && restored == Data([7]))
+        }
         // 启动失败的进程没有子进程关闭管道。反复失败不能耗尽文件描述符。
         func openFiles() -> Int {
             (3..<min(getdtablesize(), 1024)).filter { fcntl($0, F_GETFD) != -1 }.count
