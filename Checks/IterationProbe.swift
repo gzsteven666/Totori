@@ -2,24 +2,11 @@ import AppKit
 import Combine
 import ImageIO
 import PDFKit
-import CryptoKit
 
 /// 本轮功能的独立回归：使用合成文件检查结果语义，不向真实用户文件写入测试数据。
 enum IterationProbe {
     @MainActor
-    static func run() -> Int32 {
-        let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
-        Task { @MainActor in
-            let status = await execute()
-            exit(status)
-        }
-        app.run()
-        return 0
-    }
-
-    @MainActor
-    private static func execute() async -> Int32 {
+    static func run() async -> Int32 {
         let expect = ProbeReport()
         let root = ProbeFixtures.work
         let originals = ProbeFixtures.inputs
@@ -27,7 +14,7 @@ enum IterationProbe {
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let png = originals.appendingPathComponent("01-森林样本.png")
-            let originalHash = try digest(png)
+            let originalHash = try ProbeFixtures.digest(png)
             let image = await FileMetadataReader.read(png)
             expect(image.pixelWidth == 1200 && image.pixelHeight == 800 && image.byteCount == (try? FileManager.default.attributesOfItem(atPath: png.path)[.size] as? NSNumber)?.int64Value, "图片简介包含真实像素与字节")
             let rotated = await FileMetadataReader.read(originals.appendingPathComponent("08-方向6.jpg"))
@@ -48,7 +35,7 @@ enum IterationProbe {
             let mutable = folder.appendingPathComponent("可覆盖.png")
             try FileManager.default.copyItem(at: png, to: mutable)
             _ = await FileMetadataReader.read(mutable)
-            try makePNG(width: 64, height: 32, url: mutable)
+            try ProbeFixtures.blankPNG(width: 64, height: 32, url: mutable)
             let refreshed = await FileMetadataReader.read(mutable)
             expect(refreshed.pixelWidth == 64 && refreshed.pixelHeight == 32, "原地覆盖后简介缓存刷新")
             let pdf = PDFDocument()
@@ -75,7 +62,7 @@ enum IterationProbe {
             try await wait(model)
             expect(model.results.filter(\.ok).count == 1 && model.failedCount == 1, "批次中部分失败仍保留成功结果")
             let firstOutput = model.results.first(where: \.ok)?.output
-            let firstHash = try firstOutput.map(digest)
+            let firstHash = try firstOutput.map(ProbeFixtures.digest)
             try Data(contentsOf: png).write(to: broken)
             model.selectedFormat = FormatCatalog.images.first { $0.ext == "png" }
             model.retryFailed()
@@ -83,7 +70,7 @@ enum IterationProbe {
             expect(model.results.count == 2 && model.results.allSatisfy(\.ok), "修复输入后只重试失败项")
             expect(model.results.allSatisfy { $0.output?.pathExtension == "jpg" }, "重试沿用原批格式，不受当前选择变化影响")
             let generated = try FileManager.default.contentsOfDirectory(at: output, includingPropertiesForKeys: nil)
-            expect(generated.count == 2 && firstOutput.map { try? digest($0) } == firstHash, "重试不重复生成或改变已成功文件")
+            expect(generated.count == 2 && firstOutput.map { try? ProbeFixtures.digest($0) } == firstHash, "重试不重复生成或改变已成功文件")
 
             expect(model.results.map(\.source) == [broken, good] &&
                    RecentTasksStore.shared.records.first?.items.map(\.source) == [broken],
@@ -129,13 +116,13 @@ enum IterationProbe {
             let preserved = cancelModel.results.filter(\.ok).compactMap(\.output)
             expect(!preserved.isEmpty && cancelModel.cancelledCount > 0, "取消批次保留已完成项，剩余标记已取消")
             expect(cancelModel.failedCount == 0 && cancelModel.results.count == batch.count, "取消与失败分开统计")
-            let preservedHashes = try Dictionary(uniqueKeysWithValues: preserved.map { ($0, try digest($0)) })
+            let preservedHashes = try Dictionary(uniqueKeysWithValues: preserved.map { ($0, try ProbeFixtures.digest($0)) })
             expect((try FileManager.default.contentsOfDirectory(atPath: cancelOutput.path)).allSatisfy { !$0.hasPrefix(".totori-output-") }, "取消没有半成品或暂存目录残留")
             cancelModel.resumeUnfinished()
             try await wait(cancelModel)
             expect(cancelModel.results.count == 24 && cancelModel.results.allSatisfy(\.ok), "取消后继续仅转换未完成项")
             expect((try FileManager.default.contentsOfDirectory(atPath: cancelOutput.path)).count == 24, "继续不会重复生成已完成输出")
-            expect(preservedHashes.allSatisfy { (try? digest($0.key)) == $0.value }, "继续后原成功结果保持不变")
+            expect(preservedHashes.allSatisfy { (try? ProbeFixtures.digest($0.key)) == $0.value }, "继续后原成功结果保持不变")
 
             let canvas = ShelfCanvas(frame: NSRect(x: 0, y: 0, width: 268, height: 420))
             canvas.add([good, broken, mutable])
@@ -168,14 +155,10 @@ enum IterationProbe {
             try FileManager.default.moveItem(at: moved, to: good)
             // 位置验证只操作本探针进程拥有的窗口；测试结束恢复原偏好。
             let defaults = UserDefaults.standard
-            let previousOrigin = defaults.object(forKey: "totori.shelfOrigin")
-            let previousPin = defaults.object(forKey: "totori.shelfPinned")
+            let restore = ProbeFixtures.snapshot(["totori.shelfOrigin", "totori.shelfPinned"])
             defer {
                 FileShelf.shared.hide()
-                if let previousOrigin { defaults.set(previousOrigin, forKey: "totori.shelfOrigin") }
-                else { defaults.removeObject(forKey: "totori.shelfOrigin") }
-                if let previousPin { defaults.set(previousPin, forKey: "totori.shelfPinned") }
-                else { defaults.removeObject(forKey: "totori.shelfPinned") }
+                restore()
             }
             defaults.set(false, forKey: "totori.shelfPinned")
             FileShelf.shared.reloadPinFromDefaults()
@@ -219,7 +202,7 @@ enum IterationProbe {
                 let frame = FileShelf.shared.debugFrame
                 expect(NSScreen.screens.contains { $0.visibleFrame.insetBy(dx: -1, dy: -1).contains(frame) }, "屏幕外位置恢复到可见范围")
             } else { expect(false, "浮窗位置测试具备窗口与屏幕") }
-            expect(try digest(png) == originalHash, "合成源图未被修改")
+            expect(try ProbeFixtures.digest(png) == originalHash, "合成源图未被修改")
             expect([good, broken, mutable, pdfURL].allSatisfy { FileManager.default.fileExists(atPath: $0.path) }, "浮窗撤销不会操作磁盘原文件")
         } catch {
             expect(false, "exception: \(error)")
@@ -232,21 +215,5 @@ enum IterationProbe {
         let deadline = Date().addingTimeInterval(30)
         while model.isConverting, Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
         if model.isConverting { model.cancelConversion(); throw ConversionError.failed("批次验收超时") }
-    }
-
-    private static func digest(_ url: URL) throws -> String {
-        SHA256.hash(data: try Data(contentsOf: url)).map { String(format: "%02x", $0) }.joined()
-    }
-
-    private static func makePNG(width: Int, height: Int, url: URL) throws {
-        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-              let image = context.makeImage(),
-              let destination = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) else {
-            throw ConversionError.failed("测试PNG创建失败")
-        }
-        CGImageDestinationAddImage(destination, image, nil)
-        guard CGImageDestinationFinalize(destination) else { throw ConversionError.failed("测试PNG写出失败") }
     }
 }

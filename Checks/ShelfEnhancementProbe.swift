@@ -9,10 +9,8 @@ enum ShelfEnhancementProbe {
         _ = NSApplication.shared
         let defaults = UserDefaults.standard
         let keys = ["totori.shelfCompact", "totori.shelfOrigin", "totori.shelfPinned", "totori.shelfViewMode"]
-        let saved = keys.map { ($0, defaults.object(forKey: $0)) }
-        defer {
-            for (key, value) in saved { defaults.set(value, forKey: key) }
-        }
+        let restore = ProbeFixtures.snapshot(keys)
+        defer { restore() }
         defaults.set(false, forKey: "totori.shelfCompact")
         defaults.set("grid", forKey: "totori.shelfViewMode")
 

@@ -7,17 +7,14 @@ enum FavoriteFormatsProbe {
         _ = NSApplication.shared
         let defaults = UserDefaults.standard
         let preferenceKeys = FavoriteFormats.configurableKinds.map(FavoriteFormats.storageKey)
-        let snapshot = preferenceKeys.reduce(into: [String: Any]()) { $0[$1] = defaults.object(forKey: $1) }
+        let restore = ProbeFixtures.snapshot(preferenceKeys)
         let controller = FanController.shared
         controller.debugSuppressActions = true
         defer {
             controller.hide()
             controller.tick(buttonDown: false, modifiers: FanModifiers(), at: .zero)
             controller.debugSuppressActions = false
-            for key in preferenceKeys {
-                if let value = snapshot[key] { defaults.set(value, forKey: key) }
-                else { defaults.removeObject(forKey: key) }
-            }
+            restore()
         }
         let expect = ProbeReport()
         let base = ProbeFixtures.inputs

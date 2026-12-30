@@ -5,15 +5,7 @@ import UniformTypeIdentifiers
 /// 用真实文件验证简介、提示与输出相符，同时检查迟到请求不会污染下一批。
 @MainActor
 enum ConversionImpactProbe {
-    static func run() -> Int32 {
-        let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
-        Task { @MainActor in exit(await execute()) }
-        app.run()
-        return 0
-    }
-
-    private static func execute() async -> Int32 {
+    static func run() async -> Int32 {
         let expect = ProbeReport()
         let fm = FileManager.default
         let folder = ProbeFixtures.work.appendingPathComponent("impact-probe-\(getpid())")
@@ -149,10 +141,6 @@ enum ConversionImpactProbe {
         if !transparent { context.setFillColor(NSColor.white.cgColor); context.fill(CGRect(x: 0, y: 0, width: 240, height: 160)) }
         context.setFillColor(NSColor.systemGreen.cgColor)
         context.fillEllipse(in: CGRect(x: 40, y: 20, width: 160, height: 120))
-        guard let image = context.makeImage(),
-              let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)
-        else { throw ConversionError.failed("无法写入样图") }
-        CGImageDestinationAddImage(destination, image, nil)
-        guard CGImageDestinationFinalize(destination) else { throw ConversionError.failed("样图写入失败") }
+        guard ProbeFixtures.writePNG(context.makeImage(), to: url) else { throw ConversionError.failed("样图写入失败") }
     }
 }

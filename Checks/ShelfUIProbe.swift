@@ -1,28 +1,15 @@
 import AppKit
 import ImageIO
-import CryptoKit
 
 /// 浮窗视觉功能的行为回归：使用合成副本验证缓存失效、切换锚点和有界预览。
 /// 不合成桌面输入事件，不接触用户原文件；最终可读性另外通过原生界面验收。
 enum ShelfUIProbe {
     @MainActor
-    static func run() -> Int32 {
-        let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
-        Task { @MainActor in exit(await execute()) }
-        app.run()
-        return 0
-    }
-
-    @MainActor
-    private static func execute() async -> Int32 {
+    static func run() async -> Int32 {
         let expect = ProbeReport()
         let defaults = UserDefaults.standard
-        let previousMode = defaults.object(forKey: "totori.shelfViewMode")
-        defer {
-            if let previousMode { defaults.set(previousMode, forKey: "totori.shelfViewMode") }
-            else { defaults.removeObject(forKey: "totori.shelfViewMode") }
-        }
+        let restore = ProbeFixtures.snapshot(["totori.shelfViewMode"])
+        defer { restore() }
         defaults.set("grid", forKey: "totori.shelfViewMode")
         let inputs = ProbeFixtures.inputs
         let folder = ProbeFixtures.work.appendingPathComponent("shelf-probe-\(UUID())", isDirectory: true)
@@ -30,7 +17,7 @@ enum ShelfUIProbe {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: folder) }
             let original = inputs.appendingPathComponent("01-森林样本.png")
-            let originalHash = try hash(original)
+            let originalHash = try ProbeFixtures.digest(original)
             let mutable = folder.appendingPathComponent("原地更新.png")
             try FileManager.default.copyItem(at: original, to: mutable)
             let video = inputs.appendingPathComponent("07-视频样本.mp4")
@@ -67,7 +54,7 @@ enum ShelfUIProbe {
             canvas.undo()
             expect(canvas.files == ordered && canvas.selection == [0, 2], "切换视图不破坏移除撤销与原选择")
 
-            try makePNG(width: 64, height: 32, url: mutable)
+            try ProbeFixtures.blankPNG(width: 64, height: 32, url: mutable)
             canvas.refreshMetadata()
             expect(await until {
                 guard let size = canvas.debugThumbnailSize(for: mutable) else { return false }
@@ -79,11 +66,11 @@ enum ShelfUIProbe {
 
             // 连续覆盖模拟解码期间源文件变化，最后一次内容必须收敛而非丢弃后不再重试。
             for i in 0..<8 {
-                try makePNG(width: 100 + i * 7, height: 60 + i, url: mutable)
+                try ProbeFixtures.blankPNG(width: 100 + i * 7, height: 60 + i, url: mutable)
                 canvas.refreshMetadata()
                 await Task.yield()
             }
-            try makePNG(width: 77, height: 33, url: mutable)
+            try ProbeFixtures.blankPNG(width: 77, height: 33, url: mutable)
             canvas.refreshMetadata()
             expect(await until {
                 guard let size = canvas.debugThumbnailSize(for: mutable) else { return false }
@@ -118,7 +105,7 @@ enum ShelfUIProbe {
                    "只保留最近 20 步，连续撤销恢复其余文件的原顺序和选择")
             large.clear()
             expect(large.debugThumbnailCount == 0, "清空引用释放浮窗缩略图")
-            expect(try hash(original) == originalHash, "缩略图与模式操作不修改源图")
+            expect(try ProbeFixtures.digest(original) == originalHash, "缩略图与模式操作不修改源图")
         } catch {
             expect(false, "exception: \(error)")
         }
@@ -130,21 +117,5 @@ enum ShelfUIProbe {
         let deadline = Date().addingTimeInterval(12)
         while !condition(), Date() < deadline { try? await Task.sleep(nanoseconds: 20_000_000) }
         return condition()
-    }
-
-    private static func hash(_ url: URL) throws -> String {
-        SHA256.hash(data: try Data(contentsOf: url)).map { String(format: "%02x", $0) }.joined()
-    }
-
-    private static func makePNG(width: Int, height: Int, url: URL) throws {
-        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-              let image = context.makeImage(),
-              let destination = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) else {
-            throw ConversionError.failed("无法创建缩略图回归样本")
-        }
-        CGImageDestinationAddImage(destination, image, nil)
-        guard CGImageDestinationFinalize(destination) else { throw ConversionError.failed("回归图片写入失败") }
     }
 }

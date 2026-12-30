@@ -4,15 +4,7 @@ import ImageIO
 /// 用合成副本验证真实写出范围、任务质量快照和取消/重试，不操作用户原文件或全局偏好。
 @MainActor
 enum TaskOptionsProbe {
-    static func run() -> Int32 {
-        let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
-        Task { @MainActor in exit(await execute()) }
-        app.run()
-        return 0
-    }
-
-    private static func execute() async -> Int32 {
+    static func run() async -> Int32 {
         let expect = ProbeReport()
         let fm = FileManager.default
         let root = ProbeFixtures.work.appendingPathComponent("task-probe-\(getpid())", isDirectory: true)

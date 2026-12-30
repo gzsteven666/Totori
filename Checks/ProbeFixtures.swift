@@ -1,4 +1,5 @@
-import Foundation
+import SwiftUI
+import CryptoKit
 import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
@@ -8,6 +9,39 @@ import UniformTypeIdentifiers
 /// 这些探针原先读取作者本机的固定目录，换一台机器必然失败。这里在临时目录里按需生成同名同规格的样本：
 /// 1200×800 PNG、EXIF 方向 6 的 JPEG、3 秒 640×360 的 MP4 / WebM、MP3 / WAV、14 字节的损坏 PNG、tar 归档。
 enum ProbeFixtures {
+    /// 直接比较文件字节，避免仅凭路径存在就声称原件未改变。
+    static func digest(_ url: URL) throws -> String {
+        SHA256.hash(data: try Data(contentsOf: url)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 退出探针时还原指定偏好，未设置过的键恢复为缺省。
+    static func snapshot(_ keys: [String]) -> () -> Void {
+        let defaults = UserDefaults.standard
+        let saved = keys.map { ($0, defaults.object(forKey: $0)) }
+        return { for (key, value) in saved { defaults.set(value, forKey: key) } }
+    }
+
+    @MainActor
+    static func render(_ view: some View, to url: URL, scale: CGFloat = 2) -> Bool {
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = scale
+        return writePNG(renderer.cgImage, to: url)
+    }
+
+    static func writePNG(_ image: CGImage?, to url: URL) -> Bool {
+        guard let image, let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)
+        else { return false }
+        CGImageDestinationAddImage(dest, image, nil)
+        return CGImageDestinationFinalize(dest)
+    }
+
+    static func blankPNG(width: Int, height: Int, url: URL) throws {
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        guard writePNG(context?.makeImage(), to: url) else { throw ConversionError.failed("测试PNG写出失败") }
+    }
+
     /// 探针的工作目录（输出、临时副本都放这里）。
     static let work: URL = {
         let url = SelfTest.scratch

@@ -1,6 +1,5 @@
 import AppKit
 import Combine
-import CryptoKit
 
 /// 第二批交互回归：使用合成副本和暂存偏好，退出前还原全部涉及的设置。
 /// 不发送桌面事件，不删除文件原件；原生键盘焦点和预览另用界面验收。
@@ -12,12 +11,9 @@ enum InteractionProbe {
         let defaults = UserDefaults.standard
         let keyNames = FanMode.allCases.map { "totori.key.\($0.rawValue)" }
         let names = keyNames + ["totori.shelfViewMode"]
-        let snapshot = names.reduce(into: [String: Any]()) { result, key in result[key] = defaults.object(forKey: key) }
+        let restore = ProbeFixtures.snapshot(names)
         defer {
-            for name in names {
-                if let value = snapshot[name] { defaults.set(value, forKey: name) }
-                else { defaults.removeObject(forKey: name) }
-            }
+            restore()
             NotificationCenter.default.post(name: KeyMap.didChange, object: nil)
         }
         let preservedNames = ["totori.theme", "totori.convertQuality", "totori.compressPreset", "totori.shelfOrigin", "totori.shelfPinned"]
@@ -86,7 +82,7 @@ enum InteractionProbe {
         do {
             let root = ProbeFixtures.work
             let original = ProbeFixtures.inputs.appendingPathComponent("01-旅行照片-家庭合影-精选修订版.png")
-            let originalHash = try hash(original)
+            let originalHash = try ProbeFixtures.digest(original)
             let folder = root.appendingPathComponent("interaction-probe-\(getpid())")
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let urls = try (0..<18).map { index -> URL in
@@ -141,15 +137,10 @@ enum InteractionProbe {
             expect(changes == 1 && model.files.map(\.url) == [urls[0]], "批量移除忽略过期 ID 并只发布一次列表更新")
             expect(FileManager.default.fileExists(atPath: output.path) &&
                    urls.allSatisfy { FileManager.default.fileExists(atPath: $0.path) }, "列表与浮窗移除不删除原件或输出")
-            expect(try hash(original) == originalHash, "选择预览和移除回归不修改原图")
+            expect(try ProbeFixtures.digest(original) == originalHash, "选择预览和移除回归不修改原图")
         } catch {
             expect(false, "测试样本异常：\(error)")
         }
         return expect.finish()
-    }
-
-    /// 直接比较文件字节，避免仅凭路径存在就声称原件未改变。
-    private static func hash(_ url: URL) throws -> String {
-        SHA256.hash(data: try Data(contentsOf: url)).map { String(format: "%02x", $0) }.joined()
     }
 }
