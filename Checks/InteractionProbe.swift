@@ -50,18 +50,18 @@ enum InteractionProbe {
         selection.clear()
         expect(selection.ids.isEmpty && selection.anchor == nil && selection.lead == nil, "清空选择同时清理两个锚点")
         expect(KeyMap.isDefault && KeyMap.conflicts.isEmpty, "默认快捷键没有重复绑定")
-        expect(KeyMap.resolvedMode(for: FanModifiers(shift: true)) == .convert, "Shift 打开转换")
-        expect(KeyMap.resolvedMode(for: FanModifiers(option: true)) == .tools, "Option 替代键单独打开工具")
-        expect(KeyMap.resolvedMode(for: FanModifiers(command: true)) == .tools, "Command 替代键单独打开工具")
-        expect(KeyMap.resolvedMode(for: FanModifiers(control: true)) == .actions, "Control 打开动作")
-        expect(KeyMap.resolvedMode(for: FanModifiers()) == nil, "无修饰键不触发花瓣")
+        expect(KeyMap.resolvedMode(for: .maskShift) == .convert, "Shift 打开转换")
+        expect(KeyMap.resolvedMode(for: .maskAlternate) == .tools, "Option 替代键单独打开工具")
+        expect(KeyMap.resolvedMode(for: .maskCommand) == .tools, "Command 替代键单独打开工具")
+        expect(KeyMap.resolvedMode(for: .maskControl) == .actions, "Control 打开动作")
+        expect(KeyMap.resolvedMode(for: []) == nil, "无修饰键不触发花瓣")
         KeyMap.toggle(.shift, for: .convert)
         expect(KeyMap.keys(for: .convert) == [.shift], "最后一个按键不能取消")
         KeyMap.setKeys([], for: .convert)
         expect(KeyMap.keys(for: .convert) == [.shift], "空绑定不会覆盖现有配置")
         KeyMap.toggle(.shift, for: .actions)
         expect(KeyMap.conflicts.contains { $0.key == .shift && $0.owners == [.actions, .convert] }, "重复绑定给出准确归属与优先级")
-        expect(KeyMap.resolvedMode(for: FanModifiers(shift: true)) == .actions, "重复绑定提示与运行时触发一致")
+        expect(KeyMap.resolvedMode(for: .maskShift) == .actions, "重复绑定提示与运行时触发一致")
         expect(KeyMap.effectiveKey(for: .convert) == nil && KeyMap.conversionDragHint.contains("占用"),
                "全部转换键被占用时主窗口提示冲突而非误导")
         KeyMap.toggle(.option, for: .convert)
@@ -70,11 +70,26 @@ enum InteractionProbe {
                "主窗口选择实际可触发的替代键")
         KeyMap.toggle(.control, for: .actions)
         expect(KeyMap.keys(for: .actions) == [.shift], "先添加替代键再移除旧键可完成重新绑定")
-        expect(KeyMap.resolvedMode(for: FanModifiers(shift: true, option: true)) == .actions, "同时按键保留旧版优先级")
+        expect(KeyMap.resolvedMode(for: [.maskShift, .maskAlternate]) == .actions, "同时按键保留旧版优先级")
         KeyMap.resetToDefaults()
         expect(KeyMap.isDefault && KeyMap.conflicts.isEmpty, "恢复默认清除自定义与冲突")
         expect(preservedNames.map { String(describing: defaults.object(forKey: $0)) } == preserved,
                "恢复快捷键不改主题质量和浮窗设置")
+        let flags: [CGEventFlags] = [.maskShift, .maskAlternate, .maskControl, .maskCommand]
+        let persisted: [WheelKey] = [.shift, .option, .control, .command]
+        var compatible = true
+        for mask in 1...15 {
+            defaults.set(mask | 0x80, forKey: "totori.key.convert")
+            let bound = Set(persisted.indices.filter { mask & (1 << $0) != 0 }.map { persisted[$0] })
+            compatible = compatible && KeyMap.keys(for: .convert) == bound
+            KeyMap.setKeys(bound, for: .convert)
+            compatible = compatible && defaults.integer(forKey: "totori.key.convert") == mask
+            for pressed in 0...15 {
+                let event = CGEventFlags(flags.indices.filter { pressed & (1 << $0) != 0 }.map { flags[$0] })
+                compatible = compatible && KeyMap.matches(.convert, event) == (pressed & mask != 0)
+            }
+        }
+        expect(compatible, "15 种历史绑定与 16 种实际修饰键组合保持一致")
         defaults.set(0x80, forKey: "totori.key.convert")
         expect(KeyMap.keys(for: .convert) == [.shift], "未知旧掩码回退为可用默认键")
         KeyMap.resetToDefaults()

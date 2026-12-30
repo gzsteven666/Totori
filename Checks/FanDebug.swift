@@ -93,7 +93,7 @@ enum FanDebug {
 
         // 菜单打开后通常没有按住鼠标：连续 tick 不能把它关掉
         for _ in 0..<5 {
-            controller.tick(buttonDown: false, modifiers: FanModifiers(), at: NSEvent.mouseLocation)
+            controller.tick(buttonDown: false, modifiers: [], at: NSEvent.mouseLocation)
         }
         expect(controller.debugVisible, "菜单模式不被无按键 tick 关闭")
         expect(controller.debugMenuMode, "仍处于菜单呈现")
@@ -104,13 +104,13 @@ enum FanDebug {
         let after = controller.debugApplyCount
         expect(after == before + 1, "点选执行一次（\(before) → \(after)）")
         expect(!controller.debugVisible, "执行后收起")
-        controller.tick(buttonDown: false, modifiers: FanModifiers(), at: NSEvent.mouseLocation)
+        controller.tick(buttonDown: false, modifiers: [], at: NSEvent.mouseLocation)
         expect(controller.debugApplyCount == after, "收起后不会再执行")
 
         controller.showMenu(mode: .convert, urls: [file])
         controller.debugHighlight(0)
         controller.debugKey(124)
-        controller.tick(buttonDown: false, modifiers: FanModifiers(), at: NSEvent.mouseLocation)
+        controller.tick(buttonDown: false, modifiers: [], at: NSEvent.mouseLocation)
         expect(controller.debugHighlighted == 1, "键盘选中不被静止指针轮询覆盖")
         let beforeReturn = controller.debugApplyCount
         controller.debugKey(36)
@@ -123,9 +123,9 @@ enum FanDebug {
         controller.debugSuppressActions = true
         controller.debugPresentDrag(urls: [file])
         let beforeDrag = controller.debugApplyCount
-        controller.tick(buttonDown: true, modifiers: FanModifiers(shift: true), at: NSEvent.mouseLocation)
+        controller.tick(buttonDown: true, modifiers: .maskShift, at: NSEvent.mouseLocation)
         controller.debugHighlight(0)
-        controller.tick(buttonDown: false, modifiers: FanModifiers(), at: NSEvent.mouseLocation)
+        controller.tick(buttonDown: false, modifiers: [], at: NSEvent.mouseLocation)
         expect(controller.debugApplyCount == beforeDrag + 1, "真实拖拽松手执行一次")
         expect(!controller.debugVisible, "拖拽执行后收起")
 
@@ -538,25 +538,14 @@ enum FanDebug {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
 
-        // 让文件类型可识别，便于算出花瓣数
-        let sample = fanSample("mp4")
-
         let expect = ProbeReport(title: "状态机")
-        let c = FanController.shared
-        c.debugSuppressActions = true
-        defer { c.debugSuppressActions = false }
-        let base = NSPoint(x: 600, y: 400)
-
-        /// 用当前键位映射构造修饰键，避免测试和配置脱节
-        func mods(_ mode: FanMode) -> FanModifiers {
-            let key = KeyMap.primaryKey(for: mode)
-            return FanModifiers(shift: key == .shift, option: key == .option,
-                                command: key == .command, control: key == .control)
-        }
-        /// 鼠标未按下的一次 tick，随后来源应用开始新的文件拖动（拖放粘贴板计数变化）
-        func idle(_ modifiers: FanModifiers) {
-            c.tick(buttonDown: false, modifiers: modifiers, at: base)
-            SimulatedDrag.begin([sample])
+        let drag = SimulatedDrag(fanSample("mp4"))
+        let c = drag.controller
+        defer { drag.close() }
+        let tools = KeyMap.primaryKey(for: .tools).flag
+        func idle(_ flags: CGEventFlags = []) {
+            drag.tick(flags, down: false)
+            drag.begin()
         }
         let toolsKey = KeyMap.primaryKey(for: .tools).symbol
         let convertKey = KeyMap.primaryKey(for: .convert).symbol
@@ -564,9 +553,9 @@ enum FanDebug {
         print("== 状态机自检 ==")
 
         // 1. 先按键，再按下鼠标并移动
-        idle(mods(.tools))
-        c.tick(buttonDown: true, modifiers: mods(.tools), at: base)
-        c.tick(buttonDown: true, modifiers: mods(.tools), at: NSPoint(x: base.x + 20, y: base.y + 12))
+        idle(tools)
+        drag.tick(tools)
+        drag.tick(tools, 20, 12)
         expect(c.debugVisible, "\(toolsKey) + 拖动 → 出轮")
         expect(c.debugMode == .tools, "\(toolsKey) 对应「文件工具」")
         // 入场动画现在延到下一轮 runloop 才挂，这里先跑一会儿队列
@@ -575,70 +564,64 @@ enum FanDebug {
                "入场动画已挂到图层（\(c.debugAnimationKeys)）")
 
         // 1b. 同一个滚轮可以绑多个键：⌘ 和 ⌥ 都要能开工具轮
-        expect(KeyMap.matches(.tools, FanModifiers(command: true)), "⌘ 也绑在工具轮上")
-        expect(KeyMap.matches(.tools, FanModifiers(option: true)), "⌥ 也绑在工具轮上")
-        expect(!KeyMap.matches(.convert, FanModifiers(command: true)), "⌘ 不会误触发转换轮")
+        expect(KeyMap.matches(.tools, .maskCommand), "⌘ 也绑在工具轮上")
+        expect(KeyMap.matches(.tools, .maskAlternate), "⌥ 也绑在工具轮上")
+        expect(!KeyMap.matches(.convert, .maskCommand), "⌘ 不会误触发转换轮")
 
         // 2. 换键 → 换滚轮
-        c.tick(buttonDown: true, modifiers: mods(.convert), at: NSPoint(x: base.x + 22, y: base.y + 14))
+        drag.tick(KeyMap.primaryKey(for: .convert).flag, 22, 14)
         expect(c.debugMode == .convert, "拖到一半切到 \(convertKey) → 换成「转换格式」")
 
-        c.tick(buttonDown: true, modifiers: mods(.actions), at: NSPoint(x: base.x + 24, y: base.y + 16))
+        drag.tick(KeyMap.primaryKey(for: .actions).flag, 24, 16)
         expect(c.debugMode == .actions, "再切到 \(KeyMap.primaryKey(for: .actions).symbol) →「文件动作」")
 
         // 3. 松手收起
-        idle(FanModifiers())
+        idle()
         expect(!c.debugVisible, "松手 → 收起")
 
         // 4. 键按着但没拖：不该出轮
-        idle(FanModifiers(shift: true))
-        c.tick(buttonDown: true, modifiers: FanModifiers(shift: true), at: base)
+        idle(.maskShift)
+        drag.tick(.maskShift)
         expect(!c.debugVisible, "只按键不移动 → 不出轮")
 
         // 5. 回归测试：拖放完成后，下一次光按不动也必须能收起
-        c.tick(buttonDown: true, modifiers: mods(.tools), at: base)
-        c.tick(buttonDown: true, modifiers: mods(.tools), at: NSPoint(x: base.x + 30, y: base.y))
+        drag.tick(tools)
+        drag.tick(tools, 30)
         expect(c.debugVisible, "重新出轮")
         c.debugMarkDropped()                     // 相当于这次是拖放完成的
-        idle(FanModifiers())
+        idle()
         expect(!c.debugVisible, "拖放完成后再松手 → 仍然收起（回归）")
 
         // 7. 拖到很远：环不动，仍然按方向选中
-        c.tick(buttonDown: true, modifiers: mods(.tools), at: base)
-        c.tick(buttonDown: true, modifiers: mods(.tools), at: NSPoint(x: base.x + 40, y: base.y))
+        drag.tick(tools)
+        drag.tick(tools, 40)
         expect(c.debugVisible, "重新出轮（用于测试约束）")
-        let far = NSPoint(x: base.x + 500, y: base.y + 300)
-        c.tick(buttonDown: true, modifiers: mods(.tools), at: far)
-        if let center = c.debugWheelCenter {
-            expect(abs(center.x - base.x) < 1 && abs(center.y - base.y) < 1,
-                   "环完全没有移动")
-        } else {
-            expect(false, "没有轮心")
-        }
+        drag.tick(tools, 500, 300)
+        expect(c.debugWheelCenter == drag.base, "环完全没有移动")
         expect(c.debugHighlighted != nil, "拖到环外也按方向选中花瓣")
-
-        // 8. 回到中心 = 取消
-        if let center = c.debugWheelCenter {
-            c.tick(buttonDown: true, modifiers: mods(.tools), at: center)
-            expect(c.debugHighlighted == nil, "回到中心 → 无选中")
-        }
-        idle(FanModifiers())
+        drag.tick(tools)
+        expect(c.debugHighlighted == nil, "回到中心 → 无选中")
+        idle()
         expect(!c.debugVisible, "中心松手 → 取消并收起")
 
         // 9. 拖放事件丢失时的兜底：松手仍然要执行
-        c.tick(buttonDown: true, modifiers: mods(.tools), at: base)
-        c.tick(buttonDown: true, modifiers: mods(.tools), at: NSPoint(x: base.x + 40, y: base.y))
-        if let center = c.debugWheelCenter {
-            c.tick(buttonDown: true, modifiers: mods(.tools), at: NSPoint(x: center.x, y: center.y + 140))
-        }
+        drag.tick(tools)
+        drag.tick(tools, 40)
+        drag.tick(tools, 0, 140)
         expect(c.debugHighlighted != nil, "悬停选中花瓣")
         let before = c.debugApplyCount
-        idle(FanModifiers())
+        idle()
         expect(c.debugApplyCount == before + 1, "没有收到 drop 也能执行（兜底）")
 
-        // 10. 鼠标移动不足 6pt：不该出轮
-        c.tick(buttonDown: true, modifiers: FanModifiers(shift: true), at: NSPoint(x: base.x + 3, y: base.y + 2))
-        expect(!c.debugVisible, "位移不足 6pt → 不出轮")
+        // 首个按下只建立锚点，必须再移动一次才能覆盖距离判定。
+        drag.tick(.maskShift)
+        for (x, y) in [(3, 2), (6, 0), (-6, 0), (0, 6), (0, -6)] {
+            drag.tick(.maskShift, CGFloat(x), CGFloat(y))
+            expect(!c.debugVisible, "位移 (\(x), \(y)) 不超过 6pt 不出轮")
+        }
+        drag.tick(.maskShift, 6, 1)
+        expect(c.debugVisible, "超过 6pt 开始新拖动")
+        c.hide()
 
         // 11. 出轮后很快换键会重启花瓣时间轴；上一轮的 150ms 节流兜底不能把新动画直接跳到终态
         let model = c.model

@@ -12,7 +12,7 @@ enum FavoriteFormatsProbe {
         controller.debugSuppressActions = true
         defer {
             controller.hide()
-            controller.tick(buttonDown: false, modifiers: FanModifiers(), at: .zero)
+            controller.tick(buttonDown: false, modifiers: [], at: .zero)
             controller.debugSuppressActions = false
             restore()
         }
@@ -51,7 +51,7 @@ enum FavoriteFormatsProbe {
         controller.debugPresentDrag(urls: [png])
         let beforeApply = controller.debugApplyCount
         controller.debugHighlight(0)
-        controller.tick(buttonDown: false, modifiers: FanModifiers(shift: true), at: .zero)
+        controller.tick(buttonDown: false, modifiers: .maskShift, at: .zero)
         expect(controller.debugApplyCount == beforeApply + 1 && controller.debugMoreRequests == beforeMore + 1 && !controller.debugVisible,
                "常用格式拖动松手仍执行一次，不进入更多")
         controller.debugPresentDrag(urls: [png])
@@ -60,14 +60,14 @@ enum FavoriteFormatsProbe {
         let hoverCount = controller.debugMoreRequests
         expect(hoverCount == beforeMore + 1 && controller.debugVisible, "只高亮更多不会提前打开或转换")
         controller.debugKey(53)
-        controller.tick(buttonDown: false, modifiers: FanModifiers(), at: .zero)
+        controller.tick(buttonDown: false, modifiers: [], at: .zero)
         expect(controller.debugMoreRequests == hoverCount && !controller.debugVisible && controller.model.pawPhase == .idle,
                "更多高亮后Esc取消不分流并收回爪子")
         controller.debugPresentDrag(urls: [png])
-        controller.tick(buttonDown: true, modifiers: FanModifiers(option: true), at: NSEvent.mouseLocation)
+        controller.tick(buttonDown: true, modifiers: .maskAlternate, at: NSEvent.mouseLocation)
         expect(controller.debugMode == .tools && abs((controller.debugLayer?.bounds.width ?? 0) - controller.model.canvas) < 1,
                "常用轮切到工具轮时窗口同步变大，不裁切花瓣")
-        controller.tick(buttonDown: true, modifiers: FanModifiers(shift: true), at: NSEvent.mouseLocation)
+        controller.tick(buttonDown: true, modifiers: .maskShift, at: NSEvent.mouseLocation)
         expect(controller.debugMode == .convert && abs((controller.debugLayer?.bounds.width ?? 0) - controller.model.canvas) < 1 && controller.model.items.first?.id == "f.image.webp",
                "切回常用轮窗口同步恢复，顺序快照保留")
         controller.hide()

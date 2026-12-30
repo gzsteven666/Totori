@@ -23,8 +23,8 @@ final class FanController {
     private var localKeyMonitor: Any?
     private var dragAnchor: NSPoint?
     private var suppressUntilMouseUp = false
-    private let dragBoard = NSPasteboard(name: .drag)
-    private var idleDragChangeCount = NSPasteboard(name: .drag).changeCount
+    private let dragBoard: NSPasteboard
+    private var idleDragChangeCount: Int
 
     /// 一次呼出拥有文件、轮心、键盘位置及常用格式快照。收起即结束这次呼出。
     private var presentation: Presentation?
@@ -71,7 +71,9 @@ final class FanController {
         }
     }
 
-    private init() {
+    init(dragBoard: NSPasteboard = NSPasteboard(name: .drag)) {
+        self.dragBoard = dragBoard
+        idleDragChangeCount = dragBoard.changeCount
         monitor.onTick = { [weak self] buttonDown, modifiers in
             self?.tick(buttonDown: buttonDown, modifiers: modifiers, at: NSEvent.mouseLocation)
         }
@@ -122,7 +124,7 @@ final class FanController {
 
     // MARK: 核心状态机（每次 tick 只依赖状态查询，不做事件假设）
 
-    func tick(buttonDown: Bool, modifiers: FanModifiers, at point: NSPoint) {
+    func tick(buttonDown: Bool, modifiers: CGEventFlags, at point: NSPoint) {
         if !buttonDown {
             idleDragChangeCount = dragBoard.changeCount
             suppressUntilMouseUp = false

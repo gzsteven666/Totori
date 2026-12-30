@@ -1,18 +1,31 @@
 import AppKit
 
-/// 模拟「来源应用开始了一次文件拖动」：真实拖动开始时，来源应用会重写拖放粘贴板，计数随之变化。
-/// 探针在“鼠标未按下”的 tick 之后调用它，再发送按下和移动的 tick。
-enum SimulatedDrag {
-    static func begin(_ urls: [URL]) {
-        let board = NSPasteboard(name: .drag)
-        board.clearContents()
-        board.writeObjects(urls.map { $0 as NSURL })
+/// 两组手势回归各自使用一块临时拖放板，不改正在操作的 Finder 拖放内容。
+@MainActor
+struct SimulatedDrag {
+    let base = NSPoint(x: 600, y: 400)
+    private let board = NSPasteboard.withUniqueName()
+    private let file: URL
+    let controller: FanController
+
+    init(_ file: URL) {
+        self.file = file
+        controller = FanController(dragBoard: board)
+        controller.debugSuppressActions = true
     }
 
-    /// 一次与文件无关的拖动（例如拖动文字）：计数变化但没有文件。
-    static func beginText() {
-        let board = NSPasteboard(name: .drag)
+    func begin(text: Bool = false) {
         board.clearContents()
-        board.setString("plain text", forType: .string)
+        if text { board.setString("plain text", forType: .string) }
+        else { board.writeObjects([file as NSURL]) }
+    }
+
+    func tick(_ flags: CGEventFlags = [], _ dx: CGFloat = 0, _ dy: CGFloat = 0, down: Bool = true) {
+        controller.tick(buttonDown: down, modifiers: flags, at: NSPoint(x: base.x + dx, y: base.y + dy))
+    }
+
+    func close() {
+        controller.hide()
+        board.releaseGlobally()
     }
 }

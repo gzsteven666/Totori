@@ -1,31 +1,25 @@
 import AppKit
 
-/// 三个滚轮各自的修饰键。原版是 conversionWheelDragModifierMask /
-/// actionsWheelDragModifierMask 这种可配置掩码，这里做成同样的可改项。
+/// 偏好里的掩码与系统按键标志不同。位值固定，不能随菜单显示顺序改变。
 enum WheelKey: String, CaseIterable, Identifiable {
     case shift, option, control, command
 
     var id: String { rawValue }
 
-    var rawBit: Int { WheelKey.allCases.firstIndex(of: self) ?? 0 }
-
-    var symbol: String {
+    private var binding: (bit: Int, flag: CGEventFlags, symbol: String) {
         switch self {
-        case .shift:   return "⇧"
-        case .option:  return "⌥"
-        case .control: return "⌃"
-        case .command: return "⌘"
+        case .shift: return (1, .maskShift, "⇧")
+        case .option: return (2, .maskAlternate, "⌥")
+        case .control: return (4, .maskControl, "⌃")
+        case .command: return (8, .maskCommand, "⌘")
         }
     }
 
-    var title: String {
-        switch self {
-        case .shift:   return "Shift"
-        case .option:  return "Option"
-        case .control: return "Control"
-        case .command: return "Command"
-        }
-    }
+    var bit: Int { binding.bit }
+    var flag: CGEventFlags { binding.flag }
+    var symbol: String { binding.symbol }
+    var title: String { rawValue.capitalized }
+    static let flags = CGEventFlags(allCases.map(\.flag))
 
     /// 同时显示符号与名称，避免只认识键帽文字的用户猜测符号。
     var displayName: String { "\(symbol) \(title)" }
@@ -37,15 +31,6 @@ enum WheelKey: String, CaseIterable, Identifiable {
         case .option:  return "访达拖动时，Option 会改为拷贝，光标通常带 +。"
         case .control: return "Control 单击会打开系统快捷菜单；请先开始拖动，再按住快捷键。"
         case .shift:   return nil
-        }
-    }
-
-    func matches(_ modifiers: FanModifiers) -> Bool {
-        switch self {
-        case .shift:   return modifiers.shift
-        case .option:  return modifiers.option
-        case .control: return modifiers.control
-        case .command: return modifiers.command
         }
     }
 }
@@ -61,15 +46,13 @@ enum KeyMap {
         guard let raw = defaults.object(forKey: storageKey(mode)) as? Int else {
             return fallback(mode)
         }
-        let set = Set(WheelKey.allCases.enumerated()
-            .filter { raw & (1 << $0.offset) != 0 }
-            .map { $0.element })
+        let set = Set(WheelKey.allCases.filter { raw & $0.bit != 0 })
         return set.isEmpty ? fallback(mode) : set
     }
 
     static func setKeys(_ keys: Set<WheelKey>, for mode: FanMode) {
         guard !keys.isEmpty else { return }      // 至少留一个
-        let raw = keys.reduce(0) { $0 | (1 << $1.rawBit) }
+        let raw = keys.reduce(0) { $0 | $1.bit }
         defaults.set(raw, forKey: storageKey(mode))
         NotificationCenter.default.post(name: didChange, object: nil)
     }
@@ -85,8 +68,8 @@ enum KeyMap {
         setKeys(current, for: mode)
     }
 
-    static func matches(_ mode: FanMode, _ modifiers: FanModifiers) -> Bool {
-        keys(for: mode).contains { $0.matches(modifiers) }
+    static func matches(_ mode: FanMode, _ modifiers: CGEventFlags) -> Bool {
+        keys(for: mode).contains { modifiers.contains($0.flag) }
     }
 
     /// 主键（菜单里显示、自检用）
@@ -97,9 +80,7 @@ enum KeyMap {
 
     /// 只展示单独按下确实能触发该花瓣的键；不能把被高优先级占用的键当成引导。
     static func effectiveKey(for mode: FanMode) -> WheelKey? {
-        WheelKey.allCases.first { key in
-            keys(for: mode).contains(key) && priority.first(where: { keys(for: $0).contains(key) }) == mode
-        }
+        WheelKey.allCases.first { resolvedMode(for: $0.flag) == mode }
     }
 
     static var conversionDragHint: String {
@@ -110,7 +91,7 @@ enum KeyMap {
     }
 
     /// 拖动时按任意一个已绑定键即可；同时满足多类时按旧版优先级处理。
-    static func resolvedMode(for modifiers: FanModifiers) -> FanMode? {
+    static func resolvedMode(for modifiers: CGEventFlags) -> FanMode? {
         priority.first { matches($0, modifiers) }
     }
 

@@ -1,45 +1,17 @@
 import AppKit
 import CoreGraphics
 
-/// 零权限拖拽感知，完全按原版的做法：
-///  · CGEventSource.flagsState  → 修饰键（状态查询）
-///  · CGEventSource.buttonState → 鼠标左键（状态查询）
-///  · NSPasteboard(.drag)       → 拖动中的文件
-/// 不监听任何键盘事件、不用 CGEventTap、不查 AXIsProcessTrusted，
-/// 因此不需要「辅助功能」或「输入监控」授权。
-struct FanModifiers {
-    var shift = false
-    var option = false
-    var command = false
-    var control = false
-
-    init(shift: Bool = false, option: Bool = false, command: Bool = false, control: Bool = false) {
-        self.shift = shift
-        self.option = option
-        self.command = command
-        self.control = control
-    }
-
-    init(_ flags: CGEventFlags) {
-        shift = flags.contains(.maskShift)
-        option = flags.contains(.maskAlternate)
-        command = flags.contains(.maskCommand)
-        control = flags.contains(.maskControl)
-    }
-
-    var isEmpty: Bool { !shift && !option && !command && !control }
-}
-
+/// 拖动检测只轮询按键和鼠标状态。可选的键盘导航不影响拖动本身。
 final class DragMonitor {
-    var onTick: ((_ buttonDown: Bool, _ modifiers: FanModifiers) -> Void)?
+    var onTick: ((_ buttonDown: Bool, _ modifiers: CGEventFlags) -> Void)?
     /// 可选增强：有键盘权限时才有；没有也不影响主流程
     var onKey: ((UInt16) -> Void)?
 
     private var timer: DispatchSourceTimer?
     private var keyMonitor: Any?
 
-    static func modifiers() -> FanModifiers {
-        FanModifiers(CGEventSource.flagsState(.combinedSessionState))
+    static func modifiers() -> CGEventFlags {
+        CGEventSource.flagsState(.combinedSessionState).intersection(WheelKey.flags)
     }
 
     static func leftButtonDown() -> Bool {
