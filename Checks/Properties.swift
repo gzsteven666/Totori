@@ -718,6 +718,15 @@ enum Properties {
                 precondition(args.contains(track.pcm) != supported)
                 precondition(args.contains("-filter:a:0") == (ext == "wmv" && supported))
             }
+            if supported {
+                let delay = (Double(2 * track.wmaFrameSamples) * 1000 / Double(rate)).rounded() / 1000
+                var info = Engine.MediaProbe(startTime: -delay, audio: [track])
+                precondition(info.wmaPreroll == 0)
+                info.audio[0].codec = "wmav2"
+                precondition(info.wmaPreroll == delay)
+                info.startTime -= 0.005
+                precondition(info.wmaPreroll == 0)
+            }
             let standalone = Engine.audioArguments(for: "wma", trimming: true, audio: [track])
             precondition(standalone.contains(track.wmaPadding) == supported)
         }

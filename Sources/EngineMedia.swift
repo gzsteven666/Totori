@@ -33,6 +33,7 @@ extension Engine {
         let clock = multi && !copy.video && info.videoCodec != nil ? try videoTiming(info) : nil
         var args = ["-hide_banner", "-nostdin", "-y"]
         if !copy.video && info.useHardwareDecode(for: format.ext) { args += ["-hwaccel", "auto"] }
+        if info.wmaPreroll > 0 { args += ["-ss", String(info.wmaPreroll)] }
         args += ["-i", source.path]
         args += Self.streamMapping(for: format.ext)
 
@@ -91,7 +92,7 @@ extension Engine {
             defer { gate?.unlock() }
             try ConversionCancellation.current?.check()
             return try Self.encode(ffmpeg, $0, to: output, duration: duration,
-                       preserveTiming: clock != nil, subtitles: subtitles, progress: progress)
+                                   preserveTiming: clock != nil, subtitles: subtitles, progress: progress)
         }
         guard result.status == 0, FileManager.default.fileExists(atPath: output.path) else {
             throw ConversionError.failed(Self.mediaError(result.stderr, isCover: isCover))
@@ -112,11 +113,12 @@ extension Engine {
     private func videoTiming(_ info: MediaProbe) throws -> (arguments: [String], irregular: Bool) {
         if format.ext == "prores" || ext == "webm" { return (Self.sourceTiming, false) }
         guard let rate = info.frameRate, let probe = Shell.which("ffprobe") else { return (Self.preciseTiming(ext), false) }
+        let origin = info.startTime + info.wmaPreroll
         var times: [Double] = []
         let result = try Shell.run(probe, ["-v", "error", "-select_streams", "V:0", "-show_entries",
             "packet=pts_time", "-of", "csv=p=0", source.path], captureOutput: false,
             idleTimeout: Self.mediaStallTimeout, onStdoutLine: { line in
-                if let t = Double(line.prefix { $0 != "," }), t.isFinite { times.append(t - info.startTime) }
+                if let t = Double(line.prefix { $0 != "," }), t.isFinite { times.append(t - origin) }
             })
         guard result.status == 0, !result.timedOut else { return (Self.preciseTiming(ext), false) }
         return Self.frameTiming(times.sorted(), rate: rate, container: ext)
@@ -326,8 +328,9 @@ extension Engine {
         var pcm = "pcm_s32le"
 
         // WMA2 解码会舍弃首帧。首尾各垫一帧静音，时间向前移一帧。
+        var wmaFrameSamples: Int { rate <= 16000 ? 512 : (rate <= 22050 ? 1024 : 2048) }
         var wmaPadding: String {
-            let n = rate <= 16000 ? 512 : (rate <= 22050 ? 1024 : 2048)
+            let n = wmaFrameSamples
             return "adelay=\(n)S:all=1,asetpts=PTS-\(n)/SR/TB,apad=pad_len=\(n)"
         }
     }
@@ -360,6 +363,14 @@ extension Engine {
         var progressive = false
         var audio: [AudioTrack] = []
         var subtitles: [SubtitleTrack] = []
+
+        // ASF 把 WMA2 的预热包计入起始时间。再次转换或裁剪时以首个可播放样本为零点。
+        var wmaPreroll: Double {
+            guard startTime < 0, audio.contains(where: {
+                $0.codec == "wmav2" && $0.rate > 0 && abs(startTime + Double(2 * $0.wmaFrameSamples) / Double($0.rate)) <= 0.001
+            }) else { return 0 }
+            return -startTime
+        }
 
         func subtitleMapping(_ container: String) throws -> SubtitlePlan {
             guard inspected else { throw ConversionError.failed("无法检查源文件轨道，请检查 ffprobe 或源文件") }

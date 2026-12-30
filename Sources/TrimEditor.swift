@@ -13,11 +13,12 @@ enum TrimExport {
 
         let ext = url.pathExtension.lowercased()
 
-        let seek = ["-ss", String(format: "%.3f", start)]
         let durationText = String(format: "%.3f", wanted)
         let container = ext == "m4v" ? "mp4" : ext
         let multi = !isAudioOnly && Engine.multiTrackContainers.contains(container)
-        let info = multi ? try Engine.probeMedia(url, timeout: 30) : nil
+        let probe = multi || ext == "wma" ? try Engine.probeMedia(url, timeout: 30) : nil
+        let seek = ["-ss", String(format: "%.3f", start + (probe?.wmaPreroll ?? 0))]
+        let info = multi ? probe : nil
         let subtitles = try info?.subtitleMapping(container) ?? Engine.SubtitlePlan()
         var input = ["-i", url.path]
         if let info, info.videoCodec == "av1", info.useHardwareDecode(for: container) {
@@ -36,8 +37,7 @@ enum TrimExport {
         }
         output += subtitles.files.isEmpty ? timing : ["-t", durationText]
         if isAudioOnly {
-            let tracks = ext == "wma" ? try Engine.probeMedia(url, timeout: 30).audio : []
-            output += ["-vn"] + Engine.audioArguments(for: ext, trimming: true, audio: tracks)
+            output += ["-vn"] + Engine.audioArguments(for: ext, trimming: true, audio: probe?.audio ?? [])
         } else {
             output += Engine.videoArguments(for: ext, trimming: true, audio: info?.audio ?? [])
         }
