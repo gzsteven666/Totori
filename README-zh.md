@@ -114,7 +114,7 @@ Sources/
   FanPanel.swift   浮动面板、拖放接收、⌘/⇧ 监听与轮询判定
   FanDebug.swift   --show-fan 几何自检
   CropEditor.swift 交互式裁剪窗口
-  ConversionService.swift 两入口共用批量转换与实测压缩收益
+  ConversionPlan.swift 主窗口、花瓣菜单和压缩共用转换计划与批量执行
   CompletionPanel.swift 操作结果与输出定位
   BrandControls.swift 森林主题控件
   Tools.swift      文件工具、文件动作、转换执行
