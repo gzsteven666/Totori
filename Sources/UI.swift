@@ -1,6 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import QuickLook
+import os
 
 // MARK: - 主界面
 
@@ -55,7 +56,8 @@ struct ContentView: View {
                 model.importNotice = "正在转换，请在这一批结束后添加文件"
                 return false
             }
-            return load(providers)
+            Self.load(providers) { model.add(urls: $0) }
+            return true
         }
         .background(Palette.canvas)
         .onReceive(NotificationCenter.default.publisher(for: KeyMap.didChange)) { _ in
@@ -479,23 +481,17 @@ struct ContentView: View {
         }
     }
 
-    private func load(_ providers: [NSItemProvider]) -> Bool {
+    static func load(_ providers: [NSItemProvider], completion: @escaping ([URL]) -> Void) {
         let group = DispatchGroup()
-        var urls: [URL] = []
-        let lock = NSLock()
-        for provider in providers {
+        let urls = OSAllocatedUnfairLock(initialState: Array<URL?>(repeating: nil, count: providers.count))
+        for (index, provider) in providers.enumerated() {
             group.enter()
             _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                if let url {
-                    lock.lock(); urls.append(url); lock.unlock()
-                }
+                urls.withLock { $0[index] = url }
                 group.leave()
             }
         }
-        group.notify(queue: .main) {
-            model.add(urls: urls)
-        }
-        return true
+        group.notify(queue: .main) { completion(urls.withLock { $0.compactMap { $0 } }) }
     }
 }
 

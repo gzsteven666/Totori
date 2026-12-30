@@ -486,14 +486,9 @@ final class SelfTest {
         check("跨队列并发同名输出") {
             let dir = try directory("race")
             let pdf = try format(.document, "pdf")
-            let lock = NSLock()
-            var results: [Result<URL, Error>] = []
-            DispatchQueue.concurrentPerform(iterations: 8) { index in
+            let results = ConversionService.orderedMap(8) { index in
                 let source = index.isMultiple(of: 2) ? png : txt
-                let result = Result { try ConversionService.convert(source: source, format: pdf, to: dir) { _ in } }
-                lock.lock()
-                results.append(result)
-                lock.unlock()
+                return Result { try ConversionService.convert(source: source, format: pdf, to: dir) { _ in } }
             }
             let outputs = try results.map { try $0.get() }
             let distinct = Set(outputs.map(\.lastPathComponent)).count

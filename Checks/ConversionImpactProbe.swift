@@ -19,6 +19,24 @@ enum ConversionImpactProbe {
             try writeFixture(alpha, transparent: true)
             try writeFixture(opaque, transparent: false)
             let original = try Data(contentsOf: alpha)
+            // 拖入多个文件，模拟先拿到最后一个 URL、其中一项读取失败。
+            let order = [alpha, opaque, alpha, opaque]
+            let providers = order.enumerated().map { i, url in
+                let item = NSItemProvider()
+                item.registerDataRepresentation(forTypeIdentifier: UTType.fileURL.identifier, visibility: .all) { done in
+                    DispatchQueue.global().asyncAfter(deadline: .now() + Double(4 - i) * 0.03) {
+                        done(url.dataRepresentation, nil)
+                    }
+                    return nil
+                }
+                return item
+            }
+            let imported = await withCheckedContinuation { continuation in
+                ContentView.load([providers[0], NSItemProvider()] + providers.dropFirst()) {
+                    continuation.resume(returning: $0)
+                }
+            }
+            expect(imported == order, "异步拖入保留提供者顺序，跳过无效项，去重由主窗口决定")
             let snapshots = await ConversionImpact.read([alpha, opaque])
             expect(snapshots.count == 2 && snapshots[0].url == alpha && snapshots[1].url == opaque,
                    "批量读取保持输入顺序")
