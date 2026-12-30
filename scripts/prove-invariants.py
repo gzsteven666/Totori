@@ -260,3 +260,73 @@ retry = Or(item == result.failed, And(Bool("include_cancelled"), item == result.
 check("outcome: partition", sum(If(flag, 1, 0) for flag in states) == 1)
 check("outcome: completed work excluded from retry", Not(retry),
       Or(item == result.converted, item == result.retained))
+
+# EXIF orientation as a permutation of the input pixel lattice. These are
+# top-left pixel indices. A fixed orientation can reverse either axis, then swap.
+w, h, x, y, u, v, tag = Ints("image_width image_height px py qx qy exif")
+valid = [w > 0, h > 0, tag >= 1, tag <= 8, x >= 0, x < w, y >= 0, y < h]
+
+
+def oriented(col, row):
+    a = If(Or(tag == 2, tag == 3, tag == 7, tag == 8), w - 1 - col, col)
+    b = If(Or(tag == 3, tag == 4, tag == 6, tag == 7), h - 1 - row, row)
+    return If(tag >= 5, b, a), If(tag >= 5, a, b)
+
+
+a, b = oriented(x, y)
+c, d = oriented(u, v)
+check("orientation: contained after axis change", And(0 <= a, a < If(tag >= 5, h, w),
+                                                       0 <= b, b < If(tag >= 5, w, h)), *valid)
+check("orientation: distinct pixels never share a destination", Or(a != c, b != d), *valid,
+      u >= 0, u < w, v >= 0, v < h, Or(x != u, y != v))
+check("orientation: checking dimensions detects all mirrors", And(a == x, b == y), *valid,
+      tag == 2, w == 2, h == 1, counterexample=True)
+
+# A directory entry can be a dangling symlink. Model an exclusive rename
+# linearized by the volume, with no third-party removal between the two attempts.
+regular, link, target = map(Bool, ("ordinary_entry", "link", "target_exists"))
+occupied = Or(regular, link)
+follows = Or(regular, And(link, target))
+check("naming: following links suffices", Implies(Not(follows), Not(occupied)),
+      Not(regular), link, counterexample=True)
+first_success = Not(occupied)
+second_success = Not(Or(occupied, first_success))
+check("naming: one exclusive winner for a vacant name",
+      If(first_success, 1, 0) + If(second_success, 1, 0) == If(occupied, 0, 1))
+
+# Event flags and persisted masks have different encodings. The four supported
+# keys are independent, a mode is selected by the first match in priority order.
+actions, tools, convert = map(Bool, ("actions_key", "tools_key", "convert_key"))
+winner = If(actions, 3, If(tools, 2, If(convert, 1, 0)))
+check("key map: only unclaimed conversion key is effective",
+      (winner == 1) == And(convert, Not(actions), Not(tools)))
+check("key map: bound implies effective", winner == 1, convert, counterexample=True)
+
+# The inverse has to place every destination pixel, even for non-square sources.
+# Undo the optional swap, then undo each reflection about its own axis.
+col, row = If(tag >= 5, b, a), If(tag >= 5, a, b)
+check("orientation: inverse recovers original lattice coordinates",
+      And(If(Or(tag == 2, tag == 3, tag == 7, tag == 8), w - 1 - col, col) == x,
+          If(Or(tag == 3, tag == 4, tag == 6, tag == 7), h - 1 - row, row) == y), *valid)
+
+# Millisecond timestamps of a 24 fps recording, losing 1 ms every 96 frames.
+# Model the integer grid conversion, not the encoder's individual drop decisions.
+(i,) = Ints("packet_number")
+regular_pts = lambda n: (n * 1000 + 12) / 24
+drift_pts = lambda n: regular_pts(n) - n / 96
+frame_no = lambda t: (t * 24 + 500) / 1000
+check("timing: regular cadence round-trip", frame_no(regular_pts(i)) == i, i >= 0)
+delta = drift_pts(i + 1) - drift_pts(i)
+check("timing: drifting source packets remain distinct", And(delta >= 40, delta <= 42), i >= 0)
+check("timing: 24 Hz output ticks distinguish all drifting packets",
+      frame_no(drift_pts(i)) < frame_no(drift_pts(i + 1)), i >= 0, i < 14399, counterexample=True)
+
+# Batch scheduling. The processor budget leaves two cores free when possible,
+# but a single sequential job must still be possible on smaller machines.
+cpu, jobs, maximum = Ints("active_cpus remaining_jobs family_limit")
+width = low(jobs, low(maximum, high(1, cpu - 2)))
+valid_group = [cpu >= 1, jobs >= 1, maximum >= 1]
+check("batch: nonempty work makes bounded progress",
+      And(1 <= width, width <= jobs, width <= maximum, width <= cpu), *valid_group)
+check("batch: leave two cores free when possible", cpu - width >= 2, *valid_group, cpu >= 3)
+check("batch: positive width always leaves two cores free", cpu - width >= 2, *valid_group, counterexample=True)
