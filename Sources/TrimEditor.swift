@@ -35,8 +35,12 @@ enum TrimExport {
             }
         }
         output += subtitles.files.isEmpty ? timing : ["-t", durationText]
-        output += isAudioOnly ? ["-vn"] + Engine.audioArguments(for: ext, trimming: true)
-                              : Engine.videoArguments(for: ext, trimming: true, audio: info?.audio ?? [])
+        if isAudioOnly {
+            let tracks = ext == "wma" ? try Engine.probeMedia(url, timeout: 30).audio : []
+            output += ["-vn"] + Engine.audioArguments(for: ext, trimming: true, audio: tracks)
+        } else {
+            output += Engine.videoArguments(for: ext, trimming: true, audio: info?.audio ?? [])
+        }
         let failure = "导出失败：\(ext.uppercased()) 容器无法用当前编码器写出"
 
         return try Engine.export(url, suffix: "-截取", companions: subtitles.suffixes) { destination in

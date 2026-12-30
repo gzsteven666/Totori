@@ -247,6 +247,40 @@ enum Properties {
                 throw ConversionError.failed("重编码视频帧时间不同 \(step) \(expected.count) → \(saved.count)")
             }
             try verifyTracks(output)
+            guard step == "N" else { continue }
+            for ext in ["avi", "wmv", "webm"] {
+                let target = FormatCatalog.medias.first { $0.ext == ext }!
+                let file = try ConversionPlan(format: target, directory: root).write(drift)
+                // AVI 以空包表示间隔，必须比较解码后的帧，不能只看容器帧数。
+                let decoded = try Shell.run(probe, ["-v","error","-select_streams","V:0","-show_entries",
+                    "frame=pts_time","-of","csv=p=0",file.path], captureOutput: true)
+                let times = decoded.stdout.split(separator: "\n").compactMap { Double($0.prefix { $0 != "," }) }
+                guard decoded.status == 0, times.count == expected.count,
+                      zip(times,expected).allSatisfy({ abs($0 * 1000 - Double($1)) <= 1.01 }) else {
+                    throw ConversionError.failed("\(ext) 重编码后帧时间改变")
+                }
+            }
+        }
+        // 首尾短音都落在一个 WMA 帧内，仅核对轨道数检测不到首帧被吞。
+        let pulse = root.appendingPathComponent("短音.mkv")
+        let tone = #"aevalsrc=0.6*sin(2*PI*530*t)*(between(t\,0.002\,0.010)+between(t\,0.98\,0.999)):s=48000:d=1"#
+        let signal = try Shell.run(ffmpeg, ["-v","error","-f","lavfi","-i","testsrc2=s=160x96:r=24:d=1",
+            "-f","lavfi","-i",tone,"-c:v","libx264","-c:a","pcm_s16le",pulse.path])
+        guard signal.status == 0 else { throw ConversionError.failed(signal.stderr) }
+        for ext in ["wmv","wma"] {
+            let target = FormatCatalog.medias.first { $0.ext == ext }!
+            let file = try ConversionPlan(format: target, directory: root).write(pulse)
+            let pcm = root.appendingPathComponent(ext + ".raw")
+            let decode = try Shell.run(ffmpeg, ["-v","error","-i",file.path,"-map","0:a:0","-f","s16le",pcm.path])
+            guard decode.status == 0 else { throw ConversionError.failed(decode.stderr) }
+            let bytes = try Data(contentsOf: pcm)
+            let ok = bytes.withUnsafeBytes { raw in
+                let samples = raw.bindMemory(to: Int16.self)
+                return samples.count >= 48000 && [96..<480, 47040..<47952].allSatisfy {
+                    samples[$0].contains { abs(Int($0)) > 2000 }
+                }
+            }
+            guard ok else { throw ConversionError.failed("\(ext) 片头或片尾短音丢失") }
         }
         func digest(_ source: URL) throws -> String {
             let result = try Shell.run(ffmpeg, ["-v","error","-i",source.path,"-map","0:V:0",
@@ -627,7 +661,7 @@ enum Properties {
             for channels in [1,2,6,8] {
                 for (fmt, pcm) in [("s16","pcm_s16le"),("fltp","pcm_f32le"),("s32","pcm_s24le"),("dbl","pcm_f64le")] {
                     let track = Engine.parseProbe(json: """
-                    {"streams":[{"codec_type":"audio","channels":\(channels),"sample_fmt":"\(fmt)","bits_per_raw_sample":"24"}]}
+                    {"streams":[{"codec_type":"audio","channels":\(channels),"sample_rate":"48000","sample_fmt":"\(fmt)","bits_per_raw_sample":"24"}]}
                     """)
                     let args = Engine.videoArguments(for: ext, audio: track.audio)
                     precondition(args.contains(pcm) == (channels > 2))
@@ -636,6 +670,17 @@ enum Properties {
                     precondition(!track.matchesTracks(damaged, copied: Engine.CopyPlan()))
                 }
             }
+        }
+        for rate in [0,8000,11025,16000,22050,24000,32000,44100,48000,96000] {
+            let track = Engine.AudioTrack(codec: "pcm", channels: 2, rate: rate)
+            let supported = (8000...48000).contains(rate)
+            for ext in ["avi","wmv"] {
+                let args = Engine.videoArguments(for: ext, audio: [track])
+                precondition(args.contains(track.pcm) != supported)
+                precondition(args.contains("-filter:a:0") == (ext == "wmv" && supported))
+            }
+            let standalone = Engine.audioArguments(for: "wma", trimming: true, audio: [track])
+            precondition(standalone.contains(track.wmaPadding) == supported)
         }
         print("PASS probe stream order and legacy track plans")
     }
@@ -675,6 +720,22 @@ enum Properties {
     }
 
     static func media() {
+        for fraction in ["24","24000/1001","30","30000/1001","50","60"] {
+            let rate = Engine.FrameRate(fraction)!
+            let aligned = (0..<60).map { (Double($0) * rate.seconds * 1000 / rate.frames).rounded() / 1000 }
+            let offset = aligned.map { $0 + 0.317 }
+            var early = aligned
+            early[20] = early[19] + 0.001
+            for ext in ["mp4", "mov", "avi", "wmv"] {
+                let regular = Engine.frameTiming(aligned, rate: rate, container: ext)
+                precondition(regular.arguments == ["-fps_mode:v","passthrough"] && !regular.irregular)
+                for variant in [offset,early] {
+                    let args = Engine.frameTiming(variant, rate: rate, container: ext).arguments
+                    precondition(args.contains(ext == "avi" || ext == "wmv" ? "1/1000" : "demux"))
+                    precondition(args.contains("-vf") == (ext == "avi" && variant == offset))
+                }
+            }
+        }
         for format in FormatCatalog.medias {
             let args = Engine.streamMapping(for: format.ext)
             let multi = ["mp4","hevc","mov","prores","mkv","webm","avi","wmv"].contains(format.ext)
@@ -723,7 +784,9 @@ enum Properties {
                 for cap in [100_000,500_000,8_000_000,90_000_000] {
                     let rate = Engine.adaptiveVideoBitrate(width: width, height: 1080, fps: fps,
                                                            sourceBitsPerSecond: cap, bitsPerPixel: 0.1)
-                    precondition((500_000...min(50_000_000,max(cap,500_000))).contains(rate))
+                    let vfr = Engine.adaptiveVideoBitrate(width: width, height: 1080, fps: fps,
+                                                         sourceBitsPerSecond: cap, bitsPerPixel: 0.1, irregular: true)
+                    precondition(rate >= 500_000 && (rate...min(50_000_000,max(cap,500_000))).contains(vfr))
                 }
             }
         }
