@@ -43,6 +43,12 @@ def video(path):
     return stream["codec_name"], int(stream["nb_read_packets"])
 
 
+def presentation_times(path):
+    data = check_output(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                         "packet=pts_time", "-of", "csv=p=0", path])
+    return sorted(float(line) for line in data.splitlines())
+
+
 def mixed_audio(source, binary):
     """Exercise each MKV passthrough codec together, separately from timed samples."""
     encoders = ["aac", "ac3", "eac3", "libmp3lame", "flac", "libopus", "alac"]
@@ -78,6 +84,7 @@ def compare(source, binaries, rounds):
     if audio < 2 or len(layout) != audio + 2:
         raise ValueError("need at least two audio and exactly two subtitle streams")
     original = tracks(source, audio)
+    original_pts = presentation_times(source)
     if codec not in ("hevc", "vp9", "h264") or frames != 14400:
         raise ValueError((codec, frames))
     times = [[], []]
@@ -92,14 +99,21 @@ def compare(source, binaries, rounds):
             old, new = [tracks(p, audio) for p in paths]
             if layout != audio_layout(paths[1]):
                 raise ValueError("audio/subtitle codec, default or forced disposition changed")
-            if any(video(p) != ("h264", frames) for p in paths):
-                raise ValueError("video was not re-encoded or packet count changed")
+            actual = [video(p) for p in paths]
+            if actual != [("h264", frames)] * 2:
+                raise ValueError(f"expected two H.264 outputs with {frames} packets, got {actual}")
+            old_pts, new_pts = map(presentation_times, paths)
+            if new_pts != original_pts or len(set(new_pts)) != frames:
+                raise ValueError("output timestamps diverged from the source or collided")
+            old_error = max(abs(a - b) for a, b in zip(original_pts, old_pts))
             compare_tracks(original, new)
             if old[1].splitlines()[0] != new[1].splitlines()[0]:
                 raise ValueError("different encoded video payloads")
-        print("verified", frames, "frames,", audio, "audio tracks, 2 subtitles, errors=0", flush=True)
+        print("verified", frames, "video packets,", audio, "audio tracks, 2 subtitles, errors=0", flush=True)
     bench["summarize"](times, file=source.name, source=codec, target="h264", packets=frames, seconds=times,
-                       audio=audio, sha256=new[1].decode().splitlines(), subtitles_equal=True, video_equal=True)
+                       audio=audio, sha256=new[1].decode().splitlines(), subtitles_equal=True, video_equal=True,
+                       unique_pts=True, pts_equal_to_source=True, pts_equal_to_baseline=old_pts == new_pts,
+                       baseline_max_time_error_ms=round(1000 * old_error, 6))
 
 
 if __name__ == "__main__":

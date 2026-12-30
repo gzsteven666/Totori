@@ -42,6 +42,7 @@ extension Engine {
                 args += ["-c:v", "copy"]
             } else if container == "mkv" {
                 args += videoArguments(for: container, crf: options.videoCRF)
+                if info.videoCodec != nil { args += try mkvTiming(source, fps: info.fps) }
             } else {
                 let hevc = format.ext == "hevc"
                 let rate = videoBitrate(options, probe: info, bitsPerPixel: hevc ? 0.06 : (mov ? 0.13 : 0.1),
@@ -93,39 +94,61 @@ extension Engine {
         progress(1.0)
     }
 
+    /// 容器声明的帧率不能区分轻微时钟漂移与真正的帧间停顿。只在 MKV 画面重编码时
+    /// 读视频包时间戳，不解码。解码次序可能含 B 帧，按显示次序判断。
+    private static func mkvTiming(_ source: URL, fps: Double?) throws -> [String] {
+        let pass = ["-fps_mode:v", "passthrough"]
+        let precise = pass + ["-enc_time_base:v", "demux"]
+        guard let fps, fps.isFinite, fps > 0, let probe = Shell.which("ffprobe") else { return precise }
+        var times: [Double] = []
+        let result = try Shell.run(probe, ["-v", "error", "-select_streams", "V:0", "-show_entries",
+            "packet=pts_time", "-of", "csv=p=0", source.path], captureOutput: false,
+            idleTimeout: mediaStallTimeout, onStdoutLine: { line in
+                if let t = Double(line.prefix { $0 != "," }), t.isFinite { times.append(t) }
+            })
+        guard result.status == 0, !result.timedOut, times.count > 1 else { return precise }
+        times.sort()
+        let pairs = zip(times, times.dropFirst())
+        // 持续的时钟漂移，或某一帧提前但随后回到原帧格。只固定 x264 的码率分配，
+        // 时间戳仍用输入时间基直通。24 fps 在毫秒时间基下的间隔是 41/42 ms。
+        let regular = pairs.allSatisfy { abs(($1 - $0) - 1 / fps) <= min(0.0021, 0.1 / fps) }
+        let span = (times[times.count - 1] - times[0]) * fps
+        if regular || (abs(span - Double(times.count - 1)) < 0.5 && times.enumerated().allSatisfy({
+            abs(($0.element - times[0]) * fps - Double($0.offset)) < 1.05
+        })) {
+            return precise + ["-x264-params", "force-cfr=1"]
+        }
+        // 存在空帧且正好落在帧网格上时，保留原编码时间基和可变时长的码率控制。
+        let aligned = times.allSatisfy { abs(($0 * fps).rounded() / fps - $0) <= 0.000501 }
+        return aligned && pairs.allSatisfy({ $1 - $0 > 0.5 / fps }) ? pass : precise
+    }
+
     /// 转码和修剪共用空闲超时，处理中的长视频没有固定时限。
     static func encode(_ ffmpeg: String, _ args: [String], to output: URL, duration: Double,
                        preserveTiming: Bool = false, progress: @escaping (Double) -> Void = { _ in }) throws -> Shell.Result {
+        let command = args + ["-progress", "pipe:1", "-nostats", output.path]
+        var last: Int64?
         var adjusted = false
-        func attempt(_ timing: [String]) throws -> Shell.Result {
-            var last: Int64?
-            adjusted = false
-            let command = args + timing + ["-progress", "pipe:1", "-nostats", output.path]
-            let result = try Shell.run(ffmpeg, command, captureOutput: false, idleTimeout: mediaStallTimeout,
-                                       isProgress: { line in
-                let pair = line.split(separator: "=", maxSplits: 1)
-                guard pair.count == 2, let value = Int64(pair[1]) else { return false }
-                if pair[0] == "drop_frames" || pair[0] == "dup_frames" {
-                    if value > 0 { adjusted = true }
-                    return false
-                }
-                guard pair[0] == "out_time_us", value != last else { return false }
-                last = value
-                if duration > 0 { progress(min(0.99, max(0.02, Double(value) / (duration * 1_000_000)))) }
-                return true
-            })
-            if result.timedOut {
-                throw ConversionError.failed("转码已 \(Int(mediaStallTimeout)) 秒没有进展，疑似卡住，已中止")
+        let result = try Shell.run(ffmpeg, command, captureOutput: false, idleTimeout: mediaStallTimeout,
+                                   isProgress: { line in
+            let pair = line.split(separator: "=", maxSplits: 1)
+            guard pair.count == 2, let value = Int64(pair[1]) else { return false }
+            if pair[0] == "drop_frames" || pair[0] == "dup_frames" {
+                if value > 0 { adjusted = true }
+                return false
             }
-            return result
+            guard pair[0] == "out_time_us", value != last else { return false }
+            last = value
+            if duration > 0 { progress(min(0.99, max(0.02, Double(value) / (duration * 1_000_000)))) }
+            return true
+        })
+        if result.timedOut {
+            throw ConversionError.failed("转码已 \(Int(mediaStallTimeout)) 秒没有进展，疑似卡住，已中止")
         }
-
-        let result = try attempt([])
-        guard preserveTiming, result.status == 0, adjusted else { return result }
-        // 只有同步器报告丢帧或补帧时才重试。单独 passthrough 仍可能把不同时间戳舍入到同一帧。
-        let exact = try attempt(["-fps_mode:v", "passthrough", "-enc_time_base:v", "demux"])
-        guard !adjusted else { throw ConversionError.failed("无法保留原视频帧时间，已停止导出") }
-        return exact
+        if preserveTiming && adjusted && result.status == 0 {
+            throw ConversionError.failed("无法保留原视频帧时间，已停止导出")
+        }
+        return result
     }
 
     /// 按输出容器挑编码器：以前一律 H264/AAC 再套 .mp3/.wav/.webm，产物是空文件
@@ -150,7 +173,8 @@ extension Engine {
     static func streamMapping(for ext: String) -> [String] {
         switch ext {
         case "mp4", "hevc", "mov", "prores", "mkv", "webm":
-            return ["-map", "0:V:0?", "-map", "0:a?"]
+            // 保留输入标志。省略 disposition 时 FFmpeg 会给没有默认轨的多轨文件自动指定第一轨。
+            return ["-map", "0:V:0?", "-map", "0:a?", "-disposition:a", "+0", "-disposition:s", "+0"]
         case "png", "jpg":
             return ["-map", "0:V:0"]
         case "avi", "wmv":

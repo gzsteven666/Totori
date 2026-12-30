@@ -167,33 +167,70 @@ enum Properties {
             "-i", caption.path, "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s", "-map", "3:s",
             "-t", "5", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "pcm_s16le", "-c:s", "srt",
             "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=jpn",
-            "-metadata:s:s:0", "language=eng", "-metadata:s:s:1", "language=jpn", input.path])
+            "-metadata:s:s:0", "language=eng", "-metadata:s:s:1", "language=jpn",
+            "-disposition:a", "0", "-disposition:s:0", "0", "-disposition:s:1", "forced", input.path])
         guard make.status == 0 else { throw ConversionError.failed(make.stderr) }
         let original = try Data(contentsOf: input)
-        // 时钟有偏差的录屏。把每个包的时间戳向前挪 N 毫秒，默认按 24 fps 取整会丢帧。
-        let drift = root.appendingPathComponent("时钟偏差.mkv")
-        let shift = try Shell.run(ffmpeg, ["-v", "error", "-i", input.path, "-map", "0", "-c", "copy",
-            "-bsf:v", "setts=pts=PTS-N:dts=DTS-N", drift.path])
-        guard shift.status == 0 else { throw ConversionError.failed(shift.stderr) }
         let mkv = FormatCatalog.medias.first { $0.ext == "mkv" }!
-        let converted = try Engine.convert(source: drift, format: mkv, to: root) { _ in }
+        func verifyTracks(_ file: URL) throws {
+            let result = try Shell.run(probe, ["-v","error","-show_entries",
+                "stream=codec_type:stream_disposition=default,forced:stream_tags=language",
+                "-of","csv=p=0",file.path], captureOutput: true)
+            let rows = result.stdout.split(separator: "\n").filter { !$0.hasPrefix("video") }
+            guard rows == ["audio,0,0,eng","audio,0,0,jpn","subtitle,0,0,eng","subtitle,0,1,jpn"] else {
+                throw ConversionError.failed("轨道、语言或默认及强制标记改变 \(rows)")
+            }
+        }
+        try verifyTracks(input)
         func timestamps(_ file: URL) throws -> [Int] {
             let data = try Shell.run(probe, ["-v", "error", "-select_streams", "v:0", "-show_entries",
                 "packet=pts", "-of", "csv=p=0", file.path], captureOutput: true)
             return data.stdout.split(separator: "\n").compactMap { Int($0) }.sorted()
         }
-        let expected = try timestamps(drift), saved = try timestamps(converted)
-        guard expected.count == 120, expected == saved else {
-            throw ConversionError.failed("重编码时钟偏差视频后帧时间戳不同 \(expected.count) → \(saved.count)")
+        // 两类时钟漂移。大幅偏移会丢帧，小幅偏移只改变呈现时间，数帧无法发现。
+        for step in ["N", "floor(N/20)"] {
+            let drift = root.appendingPathComponent("时钟偏差.mkv")
+            let shift = try Shell.run(ffmpeg, ["-v", "error", "-y", "-i", input.path, "-map", "0", "-c", "copy",
+                "-disposition:a", "+0", "-disposition:s", "+0",
+                "-bsf:v", "setts=pts=PTS-\(step):dts=DTS-\(step)", drift.path])
+            guard shift.status == 0 else { throw ConversionError.failed(shift.stderr) }
+            let output = try Engine.convert(source: drift, format: mkv, to: root) { _ in }
+            let expected = try timestamps(drift), saved = try timestamps(output)
+            guard expected.count == 120, expected == saved else {
+                throw ConversionError.failed("重编码视频帧时间不同 \(step) \(expected.count) → \(saved.count)")
+            }
+            try verifyTracks(output)
+        }
+        func digest(_ source: URL) throws -> String {
+            let result = try Shell.run(ffmpeg, ["-v","error","-i",source.path,"-map","0:V:0",
+                "-c:v","copy","-f","hash","-"], captureOutput: true)
+            guard result.status == 0, result.stdout.contains("SHA256=") else { throw ConversionError.failed(result.stderr) }
+            return result.stdout
+        }
+        // 24fps 含空帧，或单帧仅隔 1ms。x264 的码率分配须与原编码器一致，显示时间须与源文件一致。
+        for (frames, filter) in [
+            (96, #"select=not(eq(mod(n\,5)\,2))"#),
+            (120, #"settb=1/1000,setpts=if(eq(N\,60)\,PREV_OUTPTS+1\,PTS)"#)
+        ] {
+            let gap = root.appendingPathComponent("不连续-\(frames).mkv")
+            let makeGap = try Shell.run(ffmpeg, ["-v","error","-i",input.path,"-map","0","-c","copy",
+                "-vf", filter, "-enc_time_base:v","1/1000", "-fps_mode:v","passthrough", "-c:v","libx264",
+                "-disposition:a","+0", "-disposition:s","+0",gap.path])
+            guard makeGap.status == 0 else { throw ConversionError.failed(makeGap.stderr) }
+            let output = try Engine.convert(source: gap, format: mkv, to: root) { _ in }
+            let baseline = root.appendingPathComponent("参考-\(frames).mkv")
+            let encode = try Shell.run(ffmpeg, ["-v","error","-i",gap.path,"-map","0:V:0","-c:v","libx264",
+                "-preset","veryfast","-crf","22",baseline.path])
+            guard encode.status == 0 else { throw ConversionError.failed(encode.stderr) }
+            let sourceTimes = try timestamps(gap)
+            guard sourceTimes.count == frames, try sourceTimes == timestamps(output), try digest(baseline) == digest(output) else {
+                throw ConversionError.failed("非连续时间戳或 H.264 视频内容改变 \(frames)")
+            }
+            try verifyTracks(output)
         }
         for start in [0.25, 1.5, 2.5, 3.5] {
             let out = try TrimExport.run(url: input, start: start, end: start + 1.25, isAudioOnly: false)
-            let track = try Shell.run(probe, ["-v","error","-show_entries","stream=codec_type:stream_tags=language",
-                "-of","csv=p=0",out.path], captureOutput: true)
-            let rows = track.stdout.split(separator: "\n").filter { !$0.hasPrefix("video") }
-            guard rows == ["audio,eng","audio,jpn","subtitle,eng","subtitle,jpn"] else {
-                throw ConversionError.failed("修剪后语言或轨道丢失 \(rows)")
-            }
+            try verifyTracks(out)
             for i in 0...1 {
                 let time = try Shell.run(probe, ["-v","error","-select_streams","s:\(i)","-show_entries",
                     "packet=pts_time,duration_time","-of","csv=p=0",out.path], captureOutput: true)
