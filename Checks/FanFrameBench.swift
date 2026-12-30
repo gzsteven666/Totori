@@ -12,7 +12,7 @@ import SwiftUI
 /// 2. 单帧渲染耗时：离屏用 ImageRenderer 连续渲染 120 帧（每帧换指针位置和选中项），
 ///    看一帧光栅化要多少毫秒，和刷新周期预算比较。不含动画插值，只看画一帧的成本。
 ///
-/// 轮盘会在鼠标位置出现几秒钟。
+/// 默认会在鼠标位置显示轮盘。--offscreen 只测光栅化，不创建窗口或写样本。
 @MainActor
 enum FanFrameBench {
     /// 让屏上测量的执行者在回调期间一直存活
@@ -21,6 +21,20 @@ enum FanFrameBench {
     static func run() -> Int32 {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
+        let maxFPS = NSScreen.main?.maximumFramesPerSecond ?? 60
+        if CommandLine.arguments.contains("--offscreen") {
+            let model = FanModel()
+            let all = FormatCatalog.formats(for: .media).map(FanItem.format)
+            let items = CommandLine.arguments.contains("--all") ? all : Array(all.prefix(4)) + [.moreFormats(.media)]
+            model.configure(mode: .convert, items: items, fileCount: 1)
+            model.fileLabel = "MKV"
+            model.bloom = 1
+            model.debugPrintsElapsed = 3.9
+            model.debugStirringTime = 0.61
+            print("离屏轮盘 \(FanTheme.current.rawValue)，\(items.count) 片")
+            printRenderCost(model: model, maxFPS: maxFPS)
+            return 0
+        }
         // `--bench-fan <视频文件>`：用真实视频才能拿到最多的花瓣（音视频全部格式）；
         // 文件类型按文件头识别，空文件拿不到视频的花瓣。
         let index = CommandLine.arguments.firstIndex(of: "--bench-fan")!
@@ -31,12 +45,11 @@ enum FanFrameBench {
             FileManager.default.createFile(atPath: sample.path, contents: Data())
         }
         let rounds = 3
-        let maxFPS = NSScreen.main?.maximumFramesPerSecond ?? 60
 
         DispatchQueue.main.async {
             FanController.shared.showForDebug(mode: .convert, urls: [sample])
             let model = FanController.shared.model
-            // `--all`：换成音视频全部 15 个格式的整圈轮盘，测花瓣最多的情况
+            // `--all`：换成音视频全部格式的整圈轮盘，测花瓣最多的情况
             if CommandLine.arguments.contains("--all") {
                 model.apply(mode: .convert, items: FormatCatalog.formats(for: .media).map { .format($0) },
                             fileCount: 1)
@@ -70,7 +83,7 @@ enum FanFrameBench {
             let renderer = ImageRenderer(content: FanView(model: model)
                 .frame(width: model.canvas, height: model.canvas))
             renderer.scale = 2
-            _ = renderer.cgImage
+            precondition(renderer.cgImage != nil)
         }
         // 预热：首帧含字体、着色器等一次性开销
         for _ in 0..<5 { render() }
