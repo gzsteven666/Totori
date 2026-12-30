@@ -36,7 +36,7 @@ extension Engine {
         }
     }
 
-    static func convertImage(source: URL,
+    static func convertImage(source: URL, image: CGImageSource? = nil,
                                      ext: String,
                                      destination: URL,
                                      stripMetadata: Bool,
@@ -44,7 +44,7 @@ extension Engine {
                                      progress: @escaping (Double) -> Void) throws {
         progress(0.05)
 
-        guard let imageSource = CGImageSourceCreateWithURL(source as CFURL, nil),
+        guard let imageSource = image ?? CGImageSourceCreateWithURL(source as CFURL, nil),
               CGImageSourceGetCount(imageSource) > 0 else {
             throw ConversionError.failed("无法读取图片：\(source.lastPathComponent)")
         }

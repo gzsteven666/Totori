@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import Darwin
 
 // MARK: - 转换引擎
@@ -32,6 +33,7 @@ enum Engine {
                         options: CompressionOptions = .none,
                         cancellation: ConversionCancellation? = nil,
                         images: Workspace? = nil,
+                        preparedImage: CGImageSource? = nil,
                         preparedDocument: URL? = nil,
                         progress: @escaping (Double) -> Void) throws -> URL {
         let cancellation = cancellation ?? ConversionCancellation.current
@@ -77,7 +79,7 @@ enum Engine {
             case .image where FormatCatalog.iconExts.contains(ext):
                 try convertIcon(source: input, ext: ext, destination: pending, progress: progress)
             case .image:
-                try convertImage(source: input, ext: ext, destination: pending,
+                try convertImage(source: input, image: preparedImage, ext: ext, destination: pending,
                                  stripMetadata: stripMetadata, options: options, progress: progress)
             case .document where FormatCatalog.pageImageExts.contains(ext):
                 let folderName = pageFolderName(for: source, ext: ext)

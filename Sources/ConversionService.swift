@@ -37,16 +37,18 @@ struct ConversionPlan: Sendable {
     }
 
     /// 单帧图片和独立音频按小组并行。同名、超大图片、视频和动画串行处理。
-    func groupWidth(_ urls: ArraySlice<URL>, cancellation: ConversionCancellation) -> Int {
+    /// 已读取像素尺寸的单帧图只交给对应的编码器一次。nil 表示沿用普通读入路径。
+    func group(_ urls: ArraySlice<URL>, cancellation: ConversionCancellation) -> [CGImageSource?] {
         let audio = format.kind == .media && FormatCatalog.audioOutputExts.contains(format.ext)
         guard urls.count > 1, audio || (format.kind == .image &&
-                ["jpg","png","tiff","bmp","heic","webp"].contains(format.ext)) else { return 1 }
+                ["jpg","png","tiff","bmp","heic","webp"].contains(format.ext)) else { return [nil] }
         let inputs = audio ? ["wav","aif","aiff","flac","mp3"] : ["jpg","jpeg","png","heic"]
+        var prepared = [CGImageSource?]()
         var names = [(stem: String, parent: String?)]()
         // cwebp 有独立的像素缓冲，将同组总预算减半。单张仍不超过 1200 万像素。
         var remaining = format.ext == "webp" ? 24_000_000 : 48_000_000
         let limit = min(8, max(1, ProcessInfo.processInfo.activeProcessorCount - 2))
-        for (i, url) in urls.prefix(limit).enumerated() {
+        for url in urls.prefix(limit) {
             let stem = url.deletingPathExtension().lastPathComponent.lowercased()
             // 已有 a.webp 时，a 与 a 2 都可能选中 a 2.webp。a 2 和 a 3 之间仍可并行。
             let parent = stem.lastIndex(of: " ").flatMap { space in
@@ -54,17 +56,18 @@ struct ConversionPlan: Sendable {
             }
             guard !cancellation.isCancelled, inputs.contains(url.pathExtension.lowercased()),
                   !names.contains(where: { $0.stem == stem || $0.stem == parent || $0.parent == stem }) else {
-                return max(1, i)
+                break
             }
             names.append((stem, parent))
-            if audio { continue }
+            if audio { prepared.append(nil); continue }
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetCount(source) == 1,
                   let p = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
                   let w = p[kCGImagePropertyPixelWidth] as? Int, let h = p[kCGImagePropertyPixelHeight] as? Int,
-                  w > 0, h > 0, w <= min(remaining, 12_000_000) / h else { return max(1, i) }
+                  w > 0, h > 0, w <= min(remaining, 12_000_000) / h else { break }
+            prepared.append(source)
             remaining -= w * h
         }
-        return min(limit, urls.count)
+        return prepared.isEmpty ? [nil] : prepared
     }
 
     /// 调用者在后台队列执行。单组内并行编码，组间按顺序回报，取消后保留已发布的文件。
@@ -94,7 +97,8 @@ struct ConversionPlan: Sendable {
                 results += skipped
                 break
             }
-            let width = groupWidth(urls[base...], cancellation: cancellation)
+            let prepared = group(urls[base...], cancellation: cancellation)
+            let width = prepared.count
             let range = base..<(base + width)
             start(range)
             let lock = NSLock()
@@ -111,7 +115,8 @@ struct ConversionPlan: Sendable {
                         if compress && before == nil { throw ConversionError.failed("读不到文件大小：\(url.lastPathComponent)") }
                         let output = try Engine.convert(source: url, format: format,
                             to: directory ?? url.deletingLastPathComponent(), stripMetadata: stripMetadata,
-                            options: options, cancellation: cancellation, images: images, preparedDocument: documents?.take(url)) { value in
+                            options: options, cancellation: cancellation, images: images,
+                            preparedImage: prepared[offset], preparedDocument: documents?.take(url)) { value in
                             lock.lock()
                             defer { lock.unlock() }
                             fractions[offset] = max(fractions[offset], min(1, value))

@@ -400,7 +400,7 @@ enum Properties {
             inputs.append(url)
         }
         if ext == "webp" {
-            let width = plan.groupWidth(inputs[...], cancellation: ConversionCancellation())
+            let width = plan.group(inputs[...], cancellation: ConversionCancellation()).count
             if ProcessInfo.processInfo.activeProcessorCount >= 4 && width < 2 {
                 throw ConversionError.failed("小图未能分组输出 WebP")
             }
@@ -468,7 +468,7 @@ enum Properties {
         try fm.createDirectory(at: duplicate.deletingLastPathComponent(), withIntermediateDirectories: true)
         try fm.copyItem(at: inputs[1], to: duplicate)
         let collision = [inputs[0], duplicate]
-        precondition(plan.groupWidth(collision[...], cancellation: ConversionCancellation()) == 1)
+        precondition(plan.group(collision[...], cancellation: ConversionCancellation()).count == 1)
         let dest = root.appendingPathComponent("同名")
         let pair = ConversionPlan(format: format, directory: dest).batch(collision)
         precondition(pair.compactMap { $0.output?.lastPathComponent } == ["图组-0.\(ext)","图组-0 2.\(ext)"])
@@ -477,7 +477,7 @@ enum Properties {
             let numbered = root.appendingPathComponent("图组-0 \(n).png")
             try fm.copyItem(at: inputs[n], to: numbered)
             for order in [[inputs[0], numbered], [numbered, inputs[0]]] {
-                guard plan.groupWidth(order[...], cancellation: ConversionCancellation()) == 1 else {
+                guard plan.group(order[...], cancellation: ConversionCancellation()).count == 1 else {
                     throw ConversionError.failed("带编号的文件可能抢占同组输出名 \(order.map(\.lastPathComponent))")
                 }
             }
@@ -500,7 +500,7 @@ enum Properties {
         }
         let plan = ConversionPlan(format: format)
         func width(_ group: [URL]) -> Int {
-            plan.groupWidth(group[...], cancellation: ConversionCancellation())
+            plan.group(group[...], cancellation: ConversionCancellation()).count
         }
         let numbered = dir.appendingPathComponent("片段-0 2.wav")
         let video = dir.appendingPathComponent("电影.mkv")
