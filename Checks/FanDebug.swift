@@ -398,23 +398,11 @@ enum FanDebug {
         }
         model.statusText = "已完成 3 个文件 · 原文件已保留"
 
-        // 离屏窗口里真实渲染：ImageRenderer 画不出滚动列表和 AppKit 控件，会出占位禁止符。
-        let size = NSSize(width: 900, height: 600)
-        let hosting = NSHostingView(rootView: ContentView(model: model).frame(width: size.width, height: size.height))
-        hosting.frame = NSRect(origin: .zero, size: size)
-        let window = NSWindow(contentRect: hosting.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.contentView = hosting
-        // 用 `-AppleInterfaceStyle Dark` 参数时离屏窗口不会自动跟随，手动指定；冥滩主题在 App 里固定深色
-        if UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark" || FanTheme.current.isBeach {
-            window.appearance = NSAppearance(named: .darkAqua)
-        }
-        window.orderBack(nil)
-        hosting.layoutSubtreeIfNeeded()
-
+        let window = ProbeFixtures.mainWindow(model, hidden: false)
         // 文件简介、缩略图是异步读取的，等一会儿再截图。
         await delay(1.5)
-        hosting.layoutSubtreeIfNeeded()
-        return capture(hosting, to: URL(fileURLWithPath: outputPath)) ? 0 : 1
+        window.contentView?.layoutSubtreeIfNeeded()
+        return capture(window.contentView, to: URL(fileURLWithPath: outputPath)) ? 0 : 1
     }
 
     // MARK: - 浮窗探针

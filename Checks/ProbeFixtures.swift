@@ -9,6 +9,25 @@ import UniformTypeIdentifiers
 /// 这些探针原先读取作者本机的固定目录，换一台机器必然失败。这里在临时目录里按需生成同名同规格的样本：
 /// 1200×800 PNG、EXIF 方向 6 的 JPEG、3 秒 640×360 的 MP4 / WebM、MP3 / WAV、14 字节的损坏 PNG、tar 归档。
 enum ProbeFixtures {
+    @MainActor
+    static func mainWindow(_ model: AppModel, hidden: Bool) -> NSWindow {
+        // 离屏窗口里真实渲染：ImageRenderer 画不出滚动列表和 AppKit 控件，会出占位禁止符。
+        let size = NSSize(width: 900, height: 600)
+        let hosting = NSHostingView(rootView: ContentView(model: model).frame(width: size.width, height: size.height))
+        hosting.frame = NSRect(origin: .zero, size: size)
+        let window = NSWindow(contentRect: hosting.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = hosting
+        // 用 `-AppleInterfaceStyle Dark` 参数时离屏窗口不会自动跟随，手动指定；冥滩主题在 App 里固定深色
+        if UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark" || FanTheme.current.isBeach {
+            window.appearance = NSAppearance(named: .darkAqua)
+        }
+        if hidden { window.alphaValue = 0 }
+        window.ignoresMouseEvents = true
+        window.orderBack(nil)
+        hosting.layoutSubtreeIfNeeded()
+        return window
+    }
+
     /// 直接比较文件字节，避免仅凭路径存在就声称原件未改变。
     static func digest(_ url: URL) throws -> String {
         SHA256.hash(data: try Data(contentsOf: url)).map { String(format: "%02x", $0) }.joined()

@@ -19,13 +19,21 @@ enum BatchBench {
             model.useSourceFolder = false
             model.outputDirectory = URL(fileURLWithPath: args[2])
             model.selectedFormat = format
+            // 只在显式启用时装入完整主窗口，保留模型计时供无窗口对照使用。
+            var window: NSWindow?
+            if ProcessInfo.processInfo.environment["TOTORI_BENCH_WINDOW"] == "1" {
+                window = ProbeFixtures.mainWindow(model, hidden: true)
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
             let start = DispatchTime.now().uptimeNanoseconds
             model.convertAll()
             while model.isConverting {
                 if DispatchTime.now().uptimeNanoseconds - start > 600_000_000_000 { exit(3) }
                 try? await Task.sleep(nanoseconds: 1_000_000)
             }
+            window?.contentView?.layoutSubtreeIfNeeded()
             let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
+            window?.orderOut(nil)
             let outputs = model.results.compactMap(\.output)
             guard model.results.map(\.source) == urls, Set(outputs).count == urls.count, model.progress == 1,
                   outputs.allSatisfy({ Engine.fileSize($0) > 0 }) else { print(model.statusText); exit(1) }
