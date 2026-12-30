@@ -255,17 +255,39 @@ enum Properties {
         try Data([99]).write(to: occupied)
         for (index, ext) in ["avi","wmv"].enumerated() {
             let target = FormatCatalog.medias.first { $0.ext == ext }!
-            let file = try ConversionPlan(format: target, directory: root).write(surround)
+            let result = ConversionPlan(format: target, directory: root).batch([surround])[0]
+            guard let file = result.output else { throw ConversionError.failed(result.error ?? "旧容器导出失败") }
             guard file.lastPathComponent == "多声道 \(index + 2).\(ext)", try Data(contentsOf: occupied) == Data([99]) else {
                 throw ConversionError.failed("外挂字幕与视频没有共同避让同名文件")
             }
             let audio = try Shell.run(probe, ["-v","error","-select_streams","a","-show_entries",
                 "stream=channels","-of","csv=p=0",file.path], captureOutput: true)
             precondition(audio.stdout.split(separator: "\n") == ["6","1"])
+            var total = Engine.fileSize(file)
             for suffix in ["1.eng.srt","2.jpn.srt"] {
                 let sidecar = file.deletingPathExtension().appendingPathExtension(suffix)
+                total += Engine.fileSize(sidecar)
                 let text = try String(contentsOf: sidecar, encoding: .utf8)
                 precondition(text.contains("双语字幕") && text.contains("00:00:01,000 --> 00:00:03,000"))
+            }
+            precondition(result.outputSummary?.outputBytes == total)
+        }
+        // 压缩后体积变大时只留原件，复用已有字幕名也不能遗留一组新字幕。
+        let small = root.appendingPathComponent("压缩.mkv")
+        let compact = try Shell.run(ffmpeg, ["-v","error","-i",input.path,"-map","0","-c","copy",
+            "-c:a","aac","-b:a","32k",small.path])
+        guard compact.status == 0 else { throw ConversionError.failed(compact.stderr) }
+        for ext in ["avi","wmv"] {
+            let dir = root.appendingPathComponent("压缩目录-" + ext)
+            try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+            let reserved = dir.appendingPathComponent("压缩.1.eng.srt")
+            try Data([31]).write(to: reserved)
+            let target = FormatCatalog.medias.first { $0.ext == ext }!
+            let result = ConversionPlan(format: target, options: .make(.balanced), directory: dir, compress: true).batch([small])[0]
+            let files = try fm.contentsOfDirectory(atPath: dir.path)
+            guard result.outcome == .keptOriginal, result.outputSummary?.isSmaller == false,
+                  files == [reserved.lastPathComponent], try Data(contentsOf: reserved) == Data([31]) else {
+                throw ConversionError.failed("压缩未减小体积时遗留文件 \(ext) \(files)")
             }
         }
         func timestamps(_ file: URL) throws -> [Int] {

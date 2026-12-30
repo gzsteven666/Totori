@@ -540,3 +540,13 @@ check("movie batch: one encoder and no new admission after observed cancellation
       And(current >= 0, current <= 1, Implies(cancelled, current == remaining)), *lock_state)
 check("movie batch: limiting group size alone serializes the encoders", jobs <= 1,
       workers >= 4, jobs >= 1, jobs <= width, counterexample=True)
+
+# Sizes inside one private workspace, before publishing anything. Model exact file
+# lengths within the representable range, with the sum taken over all subtitles.
+original, movie, side = Ints("source_bytes video_bytes sidecar_bytes")
+sizes = [original > 0, movie > 0, side >= 0, movie + side < 2**63, original < 2**63]
+smaller = movie + side < original
+check("compression: adding a subtitle cannot turn a rejected group into a saving",
+      Implies(movie >= original, Not(smaller)), *sizes)
+check("compression: comparing only the video suffices", Implies(movie < original, smaller),
+      *sizes, counterexample=True)

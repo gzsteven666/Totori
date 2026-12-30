@@ -121,29 +121,17 @@ struct ConversionPlan: Sendable {
                 orderedMap(width) { offset in
                     let index = base + offset
                     let url = urls[index]
-                    let outcome: ConversionResult.Outcome
-                    var summary: ConversionOutputSummary?
                     do {
-                        try cancellation.check()
-                        let before = Engine.byteCount(url)
-                        if compress && before == nil { throw ConversionError.failed("读不到文件大小：\(url.lastPathComponent)") }
-                        let output = try write(url, cancellation: cancellation, batch: resources, preparedImage: prepared[offset]) { value in
+                        return try runFile(url, cancellation: cancellation, batch: resources, preparedImage: prepared[offset]) { value in
                             lock.lock()
                             defer { lock.unlock() }
                             fractions[offset] = max(fractions[offset], min(1, value))
                             progress(index, fractions[offset], fractions.reduce(0,+) / Double(range.count))
                         }
-                        if let before, let after = Engine.byteCount(output) {
-                            summary = ConversionOutputSummary(sourceExtension: url.pathExtension,
-                                outputExtension: output.pathExtension, sourceBytes: before, outputBytes: after)
-                        } else if compress { throw ConversionError.failed("读不到压缩后文件大小") }
-                        if compress, let summary, !summary.isSmaller {
-                            try FileManager.default.removeItem(at: output)
-                            outcome = .keptOriginal
-                        } else { outcome = .converted(output) }
-                    } catch is CancellationError { outcome = .cancelled }
-                    catch { outcome = .failed(error.localizedDescription) }
-                    return ConversionResult(source: url, outcome: outcome, outputSummary: summary)
+                    } catch {
+                        let outcome: ConversionResult.Outcome = error is CancellationError ? .cancelled : .failed(error.localizedDescription)
+                        return ConversionResult(source: url, outcome: outcome, outputSummary: nil)
+                    }
                 }
             }
             finish(range.upperBound, completed)

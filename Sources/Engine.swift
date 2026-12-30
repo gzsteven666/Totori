@@ -169,11 +169,17 @@ struct Engine {
 
 extension ConversionPlan {
     /// 在调用者已选定的队列执行。直接写入与批量写入共享同一组选项。
-    func write(_ source: URL, cancellation: ConversionCancellation? = nil, batch: BatchResources? = nil,
-               preparedImage: CGImageSource? = nil,
+    func write(_ source: URL, cancellation: ConversionCancellation? = nil,
                progress: @escaping (Double) -> Void = { _ in }) throws -> URL {
+        try runFile(source, cancellation: cancellation, progress: progress).output ?? source
+    }
+
+    func runFile(_ source: URL, cancellation: ConversionCancellation?, batch: BatchResources? = nil,
+                 preparedImage: CGImageSource? = nil, progress: @escaping (Double) -> Void) throws -> ConversionResult {
         let cancellation = cancellation ?? ConversionCancellation.current
         try cancellation?.check()
+        let before = batch != nil || compress ? Engine.byteCount(source) : nil
+        if compress && before == nil { throw ConversionError.failed("读不到文件大小：" + source.lastPathComponent) }
         let directory = directory ?? source.deletingLastPathComponent()
         let detected = FormatCatalog.effectiveExtension(of: source)
         let kind = FormatCatalog.kind(of: source, ext: detected)
@@ -247,8 +253,25 @@ extension ConversionPlan {
             case .unknown:
                 throw ConversionError.unsupported("无法识别的文件类型：\(source.pathExtension)")
             }
-            // 发布后即为完成的文件；后到的取消保留这一结果，在下个文件前停止。
-            return try workspace.finish(produced, named: shared == nil ? nil : filename, companions: companions)
+            // 在暂存区比较整组大小。压缩无收益时不发布视频或字幕，也不用删除公开路径。
+            try cancellation?.check()
+            var summary: ConversionOutputSummary?
+            if let before, var after = Engine.byteCount(produced) {
+                for suffix in companions {
+                    let file = produced.deletingPathExtension().appendingPathExtension(suffix)
+                    guard let size = Engine.byteCount(file) else { throw ConversionError.failed("暂存的字幕文件不存在") }
+                    after += size
+                }
+                let output = ConversionOutputSummary(sourceExtension: source.pathExtension, outputExtension: produced.pathExtension,
+                                                     sourceBytes: before, outputBytes: after)
+                if compress && !output.isSmaller {
+                    if shared != nil { try FileManager.default.removeItem(at: produced) }
+                    return ConversionResult(source: source, outcome: .keptOriginal, outputSummary: output)
+                }
+                summary = output
+            } else if compress { throw ConversionError.failed("读不到压缩后文件大小") }
+            let url = try workspace.finish(produced, named: shared == nil ? nil : filename, companions: companions)
+            return ConversionResult(source: source, outcome: .converted(url), outputSummary: summary)
         }
     }
 }
