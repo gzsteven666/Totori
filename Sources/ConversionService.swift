@@ -4,7 +4,7 @@ import ImageIO
 /// 主窗口与滚轮共用的转换出口。
 ///
 /// 按引擎分三条串行队列：图片/压缩包、音视频（ffmpeg）、文档（LibreOffice）。
-/// 同类任务仍排队，避免同时跑多个 ffmpeg 或 LibreOffice 抢占资源；
+/// 同类批次排队，批内只对独立的单帧图片和纯音频开放有限并发。
 /// 不同类任务互不等待，一个长视频不会再卡住后面的图片转换（见基准）。
 /// 同名避让不再靠整体串行保证，而是在 `Engine.convert` 发布输出时原子占用文件名。
 enum ConversionService {
@@ -36,10 +36,12 @@ enum ConversionService {
         }
     }
 
-    /// 大批量静态图按小组并行。同名、超大和动画任务按输入顺序串行处理。
-    static func imageWidth(_ urls: ArraySlice<URL>, format: OutputFormat, cancellation: ConversionCancellation) -> Int {
-        guard urls.count > 1, format.kind == .image,
-              ["jpg","png","tiff","bmp","heic","webp"].contains(format.ext) else { return 1 }
+    /// 单帧图片和独立音频按小组并行。同名、超大图片、视频和动画串行处理。
+    static func groupWidth(_ urls: ArraySlice<URL>, format: OutputFormat, cancellation: ConversionCancellation) -> Int {
+        let audio = format.kind == .media && FormatCatalog.audioOutputExts.contains(format.ext)
+        guard urls.count > 1, audio || (format.kind == .image &&
+                ["jpg","png","tiff","bmp","heic","webp"].contains(format.ext)) else { return 1 }
+        let inputs = audio ? ["wav","aif","aiff","flac","mp3"] : ["jpg","jpeg","png","heic"]
         var names = [(stem: String, parent: String?)]()
         // cwebp 有独立的像素缓冲，将同组总预算减半。单张仍不超过 1200 万像素。
         var remaining = format.ext == "webp" ? 24_000_000 : 48_000_000
@@ -50,13 +52,16 @@ enum ConversionService {
             let parent = stem.lastIndex(of: " ").flatMap { space in
                 (Int(stem[stem.index(after: space)...]) ?? 0) > 1 ? String(stem[..<space]) : nil
             }
-            guard !cancellation.isCancelled, ["jpg","jpeg","png","heic"].contains(url.pathExtension.lowercased()),
-                  !names.contains(where: { $0.stem == stem || $0.stem == parent || $0.parent == stem }),
-                  let source = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetCount(source) == 1,
+            guard !cancellation.isCancelled, inputs.contains(url.pathExtension.lowercased()),
+                  !names.contains(where: { $0.stem == stem || $0.stem == parent || $0.parent == stem }) else {
+                return max(1, i)
+            }
+            names.append((stem, parent))
+            if audio { continue }
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetCount(source) == 1,
                   let p = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
                   let w = p[kCGImagePropertyPixelWidth] as? Int, let h = p[kCGImagePropertyPixelHeight] as? Int,
                   w > 0, h > 0, w <= min(remaining, 12_000_000) / h else { return max(1, i) }
-            names.append((stem, parent))
             remaining -= w * h
         }
         return min(limit, urls.count)
@@ -104,7 +109,7 @@ enum ConversionService {
                 results += skipped
                 break
             }
-            let width = imageWidth(urls[base...], format: format, cancellation: cancellation)
+            let width = groupWidth(urls[base...], format: format, cancellation: cancellation)
             let range = base..<(base + width)
             start(range)
             let lock = NSLock()

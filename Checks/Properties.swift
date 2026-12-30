@@ -16,6 +16,7 @@ enum Properties {
         toolsAndQuality()
         try batches(root, ext: "jpg")
         try batches(root, ext: "webp")
+        try audioBatches(root)
         try streamOrder()
         try pages(root)
         documents(root)
@@ -375,7 +376,7 @@ enum Properties {
             inputs.append(url)
         }
         if ext == "webp" {
-            let width = ConversionService.imageWidth(inputs[...], format: format, cancellation: ConversionCancellation())
+            let width = ConversionService.groupWidth(inputs[...], format: format, cancellation: ConversionCancellation())
             if ProcessInfo.processInfo.activeProcessorCount >= 4 && width < 2 {
                 throw ConversionError.failed("小图未能分组输出 WebP")
             }
@@ -447,7 +448,7 @@ enum Properties {
         try fm.createDirectory(at: duplicate.deletingLastPathComponent(), withIntermediateDirectories: true)
         try fm.copyItem(at: inputs[1], to: duplicate)
         let collision = [inputs[0], duplicate]
-        precondition(ConversionService.imageWidth(collision[...], format: format, cancellation: ConversionCancellation()) == 1)
+        precondition(ConversionService.groupWidth(collision[...], format: format, cancellation: ConversionCancellation()) == 1)
         let dest = root.appendingPathComponent("同名")
         let pair = ConversionService.batch(collision, format: format, options: .none,
                                            cancellation: ConversionCancellation(), directory: dest)
@@ -457,12 +458,62 @@ enum Properties {
             let numbered = root.appendingPathComponent("图组-0 \(n).png")
             try fm.copyItem(at: inputs[n], to: numbered)
             for order in [[inputs[0], numbered], [numbered, inputs[0]]] {
-                guard ConversionService.imageWidth(order[...], format: format, cancellation: ConversionCancellation()) == 1 else {
+                guard ConversionService.groupWidth(order[...], format: format, cancellation: ConversionCancellation()) == 1 else {
                     throw ConversionError.failed("带编号的文件可能抢占同组输出名 \(order.map(\.lastPathComponent))")
                 }
             }
         }
         print("PASS \(ext) batch ordering, progress, cancellation, compression and collisions")
+    }
+
+    static func audioBatches(_ root: URL) throws {
+        guard let ffmpeg = Shell.which("ffmpeg") else { print("SKIP audio batches (ffmpeg unavailable)"); return }
+        let dir = root.appendingPathComponent("音频")
+        let fm = FileManager.default
+        try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+        let format = FormatCatalog.medias.first { $0.ext == "flac" }!
+        let inputs = try (0..<9).map { i in
+            let file = dir.appendingPathComponent("片段-\(i)." + ["WAV", "aiff", "aif"][i % 3])
+            let tone = try Shell.run(ffmpeg, ["-v", "error", "-f", "lavfi", "-i",
+                "sine=frequency=\(321 + i * 60):duration=0.2:sample_rate=48000", "-ac", "2", file.path])
+            guard tone.status == 0 else { throw ConversionError.failed(tone.stderr) }
+            return file
+        }
+        func width(_ group: [URL]) -> Int {
+            ConversionService.groupWidth(group[...], format: format, cancellation: ConversionCancellation())
+        }
+        let numbered = dir.appendingPathComponent("片段-0 2.wav")
+        let video = dir.appendingPathComponent("电影.mkv")
+        precondition(width(inputs) == min(8, max(1, ProcessInfo.processInfo.activeProcessorCount - 2)))
+        for other in [inputs[0], numbered, video] {
+            precondition(width([inputs[0], other]) == 1 && width([other, inputs[0]]) == 1)
+        }
+        let broken = dir.appendingPathComponent("损坏.wav")
+        try Data([1,2,3]).write(to: broken)
+        var group = inputs
+        group.insert(broken, at: 2)
+        let output = dir.appendingPathComponent("批量")
+        let results = ConversionService.batch(group, format: format, options: .none, cancellation: ConversionCancellation(),
+                                              directory: output)
+        precondition(results.map(\.source) == group && results[2].error != nil)
+        for item in results where item.source != broken {
+            let reference = try Engine.convert(source: item.source, format: format, to: dir) { _ in }
+            let expected = try Data(contentsOf: reference)
+            guard let file = item.output, try Data(contentsOf: file) == expected else {
+                throw ConversionError.failed("音频串并行不一致 " + item.source.lastPathComponent)
+            }
+        }
+        let original = try fm.contentsOfDirectory(atPath: output.path).sorted()
+        for immediate in [false, true] {
+            let token = ConversionCancellation()
+            if immediate { token.cancel() }
+            let results = ConversionService.batch(inputs, format: format, options: .none, cancellation: token,
+                directory: output, progress: { _, _, _ in token.cancel() })
+            precondition(results.count == inputs.count && results.allSatisfy { $0.outcome == .cancelled })
+            let remaining = try fm.contentsOfDirectory(atPath: output.path).sorted()
+            precondition(original == remaining)
+        }
+        print("PASS PCM batch identity, mixed failure, scheduling and cancellation")
     }
 
     static func streamOrder() throws {
