@@ -139,7 +139,7 @@ private struct MoreFormatsView: View {
             Picker("输出格式", selection: $selectedIndex) {
                 ForEach(Array(formats.enumerated()), id: \.element.id) { index, format in Text(format.name).tag(index) }
             }.accessibilityIdentifier("moreFormats.format")
-            ConversionImpactLabel(urls: urls, format: formats[selectedIndex])
+            ConversionImpactLabel(input: .more(urls), format: formats[selectedIndex])
             Text("保存到原文件所在文件夹，同名自动避让")
                 .font(.system(size: Palette.TypeSize.caption)).foregroundStyle(Palette.textSecondary)
             Spacer(minLength: 0)

@@ -86,6 +86,12 @@ enum ConversionImpactProbe {
             expect(ConversionImpact.text(format: format("pdf", .image), sources: snapshots).contains("每张图片"),
                    "图片批量转PDF明确单独输出而非合并")
 
+            // 逐个格式核对按需读取的边界，静态提示不能取决于省略的简介。
+            for output in FileKind.allCases.flatMap({ FormatCatalog.formats(for: $0) }) {
+                let detail = ConversionImpact.text(format: output, sources: snapshots + [video, audio])
+                let empty = ConversionImpact.text(format: output, sources: [])
+                expect((detail != empty) == (output.sourceWarning != nil), "提示所需简介 \(output.kind) / \(output.ext)")
+            }
             let model = FanModel()
             model.loadImpactSources([alpha])
             for _ in 0..<100 where model.impactSources.isEmpty { try await Task.sleep(nanoseconds: 10_000_000) }
