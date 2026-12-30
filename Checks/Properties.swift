@@ -347,6 +347,14 @@ enum Properties {
                     info.videoCodec = "av1"
                     precondition(!info.useHardwareDecode(for: "mp4"))
                     precondition(info.useHardwareDecode(for: "mkv") == supported)
+                    info.videoCodec = "vp9"
+                    for (width, height, eligible) in [(1280,720,false), (1920,1080,false), (1920,2160,false),
+                                                       (3840,1080,false), (3840,2160,true), (4096,2160,true)] {
+                        info.width = width
+                        info.height = height
+                        precondition(!info.useHardwareDecode(for: "mov"))
+                        precondition(info.useHardwareDecode(for: "mkv") == (duration >= 60 && supported && eligible))
+                    }
                 }
             }
         }

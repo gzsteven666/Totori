@@ -306,6 +306,7 @@ extension Engine {
             // 随包的 AV1 解码器即使处理短片也需要硬件支持。
             if videoCodec == "av1" { return true }
             guard duration >= 60 else { return false }
+            if videoCodec == "vp9" { return height == 2160 && (width == 3840 || width == 4096) }
             return videoCodec == "hevc" || (videoCodec == "h264" && (height ?? 0) >= 1080)
         }
 
