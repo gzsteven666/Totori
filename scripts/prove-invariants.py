@@ -431,3 +431,27 @@ check("log: delete-before-move always preserves a same-named directory",
       Not(And(rotate, archive_dir)), regular, archive_dir, size == limit, limit > 0, counterexample=True)
 check("log: a directory cannot be replaced by a regular log", Implies(archive_dir, Not(replace)))
 check("log: a sub-limit log is untouched", Not(replace), size >= 0, size < limit)
+
+# BTHandprint.render uses a grey mask, a Float per pixel and four output bytes.
+# Check all linear offsets regardless of which pixels survive the inset clip.
+width, height, i, n, dx, dy, channel = Ints("mask_w mask_h pixel count dx dy channel")
+mask = [width >= 80, width <= 640, height >= 120, height <= 1024, n == width * height]
+interior = [*mask, i >= width + 1, i < n - width - 1]
+neighbor = i + dy * width + dx
+check("ink: a one-row margin alone covers the top-left neighbor", neighbor >= 0,
+      *mask, i == width, dy == -1, dx == -1, counterexample=True)
+check("ink: every neighbor in the distance and light passes stays in bounds",
+      And(neighbor >= 0, neighbor < n), *interior, dx >= -1, dx <= 1, dy >= -1, dy <= 1)
+check("ink: premultiplied RGBA offsets stay in bounds and fit Int",
+      And(4*i + channel >= 0, 4*i + channel < 4*n, 4*n < 2**63),
+      *interior, channel >= 0, channel <= 3)
+
+# Two trails have nine steps each, one every 300 ms. Normal motion gets a
+# finite 30 Hz timeline. The last timestamp leaves 80 ms after the final fade.
+idx, tick, newest = Ints("hand_index tick newest")
+check("ink: the last tick covers every entrance",
+      300*idx + 220 <= tick*1000/30, tick == 162, idx >= 0, idx <= 17)
+first = If(newest < 12, 0, newest - 12)
+check("ink: displayed trail has at most 13 prints and eight inward advances",
+      And(newest-first+1 <= 13, idx/2 >= 0, idx/2 <= 8, newest-idx <= 12),
+      newest >= 0, newest <= 17, idx >= first, idx <= newest)
