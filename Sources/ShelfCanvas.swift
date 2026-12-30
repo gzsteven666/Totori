@@ -34,9 +34,8 @@ final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLP
     var draggedURLs: [URL] = []
     var snapshots: [String: FileMetadataSnapshot] = [:]
     var thumbnails: [String: (stamp: FileMetadataKey, image: CGImage)] = [:]
-    var thumbnailLoading: Set<String> = []
-    var wantedThumbnailPaths: Set<String> = []
-    var loadingPaths: Set<String> = []
+    private var thumbnailTasks: [String: Task<Void, Never>] = [:]
+    private var metadataTasks: [String: Task<Void, Never>] = [:]
 
     // 加入、拖出和撤销共用同一身份：路径。URL 的表示（如片段）不影响去重。
     enum Removal: String { case clear = "已清空", selected = "已移除", delivered = "已拖出" }
@@ -64,6 +63,7 @@ final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLP
             if undoStack.count > 20 { undoStack.removeFirst() }
         }
         for path in paths {
+            metadataTasks.removeValue(forKey: path)?.cancel()
             snapshots[path] = nil
             thumbnails[path] = nil
         }
@@ -103,15 +103,11 @@ final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLP
     func loadMetadata(for urls: [URL], force: Bool = false) {
         for url in urls {
             let key = url.path
-            if loadingPaths.contains(key) { continue }
-            if !force, snapshots[key] != nil { continue }
-            loadingPaths.insert(key)
-            Task { @MainActor [weak self] in
+            guard metadataTasks[key] == nil, force || snapshots[key] == nil else { continue }
+            metadataTasks[key] = Task { @MainActor [weak self] in
                 let snapshot = await FileMetadataReader.read(url)
-                guard let self else { return }
-                self.loadingPaths.remove(key)
-                // 迟到结果：文件已不在浮窗里就丢弃，避免缓存无限增长
-                guard self.files.contains(url) else { self.snapshots[key] = nil; return }
+                guard let self, !Task.isCancelled else { return }
+                self.metadataTasks[key] = nil
                 self.snapshots[key] = snapshot
                 self.needsDisplay = true
             }
@@ -134,11 +130,13 @@ final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLP
         if let last = visible.last, last + 1 < files.count {
             wanted += Array((last + 1)...min(files.count - 1, last + 4))
         }
-        wanted = Array(Set(wanted)).sorted()
-        let keep = Set(wanted.compactMap { files.indices.contains($0) ? files[$0].path : nil })
-        wantedThumbnailPaths = keep
+        let urls = Set(wanted).sorted().map { files[$0] }
+        let keep = Set(urls.map(\.path))
+        for path in thumbnailTasks.keys where !keep.contains(path) {
+            thumbnailTasks.removeValue(forKey: path)?.cancel()
+        }
         thumbnails = thumbnails.filter { keep.contains($0.key) }
-        loadThumbnails(for: wanted.compactMap { files.indices.contains($0) ? files[$0] : nil })
+        loadThumbnails(for: urls)
     }
 
     /// 后台生成缩略图；迟到结果按文件版本校验，过期就丢弃并补排新的
@@ -150,14 +148,13 @@ final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLP
                 thumbnails[key] = nil
                 needsDisplay = true
             }
-            if thumbnailLoading.contains(key) { continue }
+            if thumbnailTasks[key] != nil { continue }
             if !force, thumbnails[key] != nil { continue }
-            thumbnailLoading.insert(key)
-            Task { @MainActor [weak self] in
+            thumbnailTasks[key] = Task { @MainActor [weak self] in
                 let result = await ShelfThumbnailStore.shared.load(url)
-                guard let self else { return }
-                self.thumbnailLoading.remove(key)
-                guard let result, self.files.contains(url), self.wantedThumbnailPaths.contains(key) else { return }
+                guard let self, !Task.isCancelled else { return }
+                self.thumbnailTasks[key] = nil
+                guard let result else { return }
 
                 // 文件已被替换：丢弃旧结果并立即排新的一次
                 guard FileMetadataKey(url) == result.stamp else {

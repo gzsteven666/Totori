@@ -36,6 +36,15 @@ enum ShelfUIProbe {
             let video = inputs.appendingPathComponent("07-视频样本.mp4")
             let rotated = inputs.appendingPathComponent("08-方向6.jpg")
             let canvas = ShelfCanvas(frame: NSRect(x: 0, y: 0, width: 328, height: 440))
+            // 不让出主线程，保证旧读取仍在排队。同路径被带片段的拖放 URL 重新加入。
+            let readded = ShelfCanvas(frame: canvas.frame)
+            readded.add([original])
+            readded.remove([original], as: .delivered)
+            let alias = URL(string: original.absoluteString + "#drag")!
+            readded.add([alias])
+            expect(await until {
+                readded.snapshots[alias.path] != nil && readded.debugThumbnailSize(for: alias) != nil
+            }, "读取途中按同一路径重新加入仍有文件简介和预览")
             canvas.add([mutable, video, rotated])
             expect(await until { canvas.debugThumbnailSize(for: mutable) != nil }, "图片真实缩略图就绪")
             expect(await until { canvas.debugThumbnailSize(for: video) != nil }, "视频首帧缩略图就绪")
