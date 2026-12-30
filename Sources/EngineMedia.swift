@@ -44,8 +44,7 @@ extension Engine {
             if copy.video {
                 args += ["-c:v", "copy"]
             } else if container == "mkv" {
-                args += Self.videoArguments(for: container, crf: options.videoCRF)
-                if info.videoCodec != nil { args += try Self.mkvTiming(source, rate: info.frameRate) }
+                args += try mkvVideo(info)
             } else {
                 let hevc = format.ext == "hevc"
                 let rate = Self.videoBitrate(options, probe: info, bitsPerPixel: hevc ? 0.06 : (mov ? 0.13 : 0.1),
@@ -99,18 +98,20 @@ extension Engine {
 
     /// 容器声明的帧率不能区分轻微时钟漂移与真正的帧间停顿。只在 MKV 画面重编码时
     /// 读视频包时间戳，不解码。解码次序可能含 B 帧，按显示次序判断。
-    private static func mkvTiming(_ source: URL, rate: FrameRate?) throws -> [String] {
+    private func mkvVideo(_ info: MediaProbe) throws -> [String] {
+        let video = Self.videoArguments(for: "mkv", crf: options.videoCRF)
+        guard info.videoCodec != nil else { return video }
         let pass = ["-fps_mode:v", "passthrough"]
         let precise = pass + ["-enc_time_base:v", "demux"]
-        guard let rate, let probe = Shell.which("ffprobe") else { return precise }
+        guard let rate = info.frameRate, let probe = Shell.which("ffprobe") else { return video + precise }
         let fps = rate.fps
         var times: [Double] = []
         let result = try Shell.run(probe, ["-v", "error", "-select_streams", "V:0", "-show_entries",
             "packet=pts_time", "-of", "csv=p=0", source.path], captureOutput: false,
-            idleTimeout: mediaStallTimeout, onStdoutLine: { line in
+            idleTimeout: Self.mediaStallTimeout, onStdoutLine: { line in
                 if let t = Double(line.prefix { $0 != "," }), t.isFinite { times.append(t) }
             })
-        guard result.status == 0, !result.timedOut, times.count > 1 else { return precise }
+        guard result.status == 0, !result.timedOut, times.count > 1 else { return video + precise }
         times.sort()
         let pairs = zip(times, times.dropFirst())
         // 持续的时钟漂移，或某一帧提前但随后回到原帧格。只固定 x264 的码率分配，
@@ -120,7 +121,7 @@ extension Engine {
         if regular || (abs(span - Double(times.count - 1)) < 0.5 && times.enumerated().allSatisfy({
             abs(($0.element - times[0]) * fps - Double($0.offset)) < 1.05
         })) {
-            return precise + ["-x264-params", "force-cfr=1"]
+            return video + precise + ["-x264-params", "force-cfr=1"]
         }
         // 存在空帧且正好落在帧网格上时，保留原编码时间基和可变时长的码率控制。
         // 500.5 ms 只能回写成 501，单看绝对误差会把源时间 500 也判为安全。
@@ -128,7 +129,9 @@ extension Engine {
             let tick = (time * fps).rounded() * rate.seconds * 1000 / rate.frames
             return tick.rounded() == (time * 1000).rounded()
         }
-        return aligned && pairs.allSatisfy({ $1 - $0 > 0.5 / fps }) ? pass : precise
+        if aligned && pairs.allSatisfy({ $1 - $0 > 0.5 / fps }) { return video + pass }
+        // 真正不规则的帧距会改变 x264 的码率分配。用原始时间基，并收紧一档 CRF。
+        return Self.videoArguments(for: "mkv", crf: options.videoCRF - 1) + precise
     }
 
     /// 转码和修剪共用空闲超时，处理中的长视频没有固定时限。
