@@ -29,12 +29,24 @@ enum FileKind: String, CaseIterable {
 
 /// 一种可选的输出格式。
 struct OutputFormat: Identifiable, Hashable {
-    let ext: String          // 实际写出的扩展名
+    let ext: String          // 格式标识
     let name: String         // 中文显示名
     let kind: FileKind       // 适用于哪一类输入
     let hint: String         // 一句话说明
 
     var id: String { "\(kind.rawValue).\(ext)" }
+
+    /// 格式标识与实际写出的扩展名不同的几种：HEVC/ProRes 只是编码不同，解压出来是文件夹。
+    var outputExtension: String {
+        switch (kind, ext) {
+        case (.media, "hevc"): return "mp4"
+        case (.media, "prores"): return "mov"
+        case (.archive, "repack"): return "zip"
+        case (.archive, "tgz"): return "tar.gz"
+        case (.archive, "extract"): return ""
+        default: return ext
+        }
+    }
 }
 
 enum FormatCatalog {
@@ -271,7 +283,7 @@ enum FormatCatalog {
         kind(of: url, ext: effectiveExtension(of: url))
     }
 
-    private static func kind(of url: URL, ext: String) -> FileKind {
+    static func kind(of url: URL, ext: String) -> FileKind {
         if imageExts.contains(ext) {
             // gif 既能当图片也能当动图，按图片处理
             return .image
@@ -351,19 +363,6 @@ enum FormatCatalog {
         if b.starts(with: [0x1A, 0x45, 0xDF, 0xA3]) { return "mkv" }
         if has("FORM"), has("AIFF", at: 8) { return "aiff" }
         return nil
-    }
-
-    /// 输出的扩展名（有些格式写出时用别的后缀）
-    /// 格式标识与实际写出的扩展名不同的几种：HEVC/ProRes 只是编码不同，解压出来是文件夹。
-    static func actualExtension(for format: OutputFormat, source: URL) -> String {
-        switch (format.kind, format.ext) {
-        case (.media, "hevc"): return "mp4"
-        case (.media, "prores"): return "mov"
-        case (.archive, "repack"): return "zip"
-        case (.archive, "tgz"): return "tar.gz"
-        case (.archive, "extract"): return ""
-        default: return format.ext
-        }
     }
 
     /// GIF 是否有多帧；文件不存在（只按扩展名判断时）当作动图，选项照常给出。

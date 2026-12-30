@@ -10,8 +10,14 @@ enum OutputNaming {
         return available(in: directory, base: base + suffix, ext: ext ?? source.pathExtension)
     }
 
+    static func available(for preferred: URL, folder: Bool) -> URL {
+        let stem = folder ? preferred : preferred.deletingPathExtension()
+        return available(in: preferred.deletingLastPathComponent(), base: stem.lastPathComponent,
+                         ext: folder ? nil : preferred.pathExtension)
+    }
+
     static func available(in directory: URL, base: String, ext: String?) -> URL {
-        let ending = ext.map { ".\($0)" } ?? ""
+        let ending = ext.flatMap { $0.isEmpty ? nil : ".\($0)" } ?? ""
         var candidate = directory.appendingPathComponent(base + ending)
         var index = 2
         while FileManager.default.fileExists(atPath: candidate.path) {

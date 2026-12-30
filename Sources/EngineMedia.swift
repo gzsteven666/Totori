@@ -17,7 +17,7 @@ extension Engine {
         }
 
         let info = try probeMedia(source)
-        let container = FormatCatalog.actualExtension(for: format, source: source)
+        let container = format.outputExtension
         let multi = ["mp4", "mov", "mkv", "webm"].contains(container)
         let subtitles = subtitleArguments(container: container, codecs: info.subtitles)
         if multi {
