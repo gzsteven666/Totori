@@ -293,13 +293,16 @@ enum Properties {
         for duration in [0.0, 59.99, 60, 600] {
             for pixels in ["yuv420p", "yuv420p10le", "yuv444p"] {
                 for order in ["progressive", "tt", "unknown"] {
-                    let info = Engine.parseProbe(json: """
+                    var info = Engine.parseProbe(json: """
                     {"format":{"duration":"\(duration)"},"streams":[{"codec_type":"video",
                     "codec_name":"hevc","pix_fmt":"\(pixels)","field_order":"\(order)"}]}
                     """)
+                    let supported = pixels == "yuv420p" && order == "progressive"
                     precondition(!info.useHardwareDecode(for: "mov"))
-                    precondition(info.useHardwareDecode(for: "mkv") ==
-                        (duration >= 60 && pixels == "yuv420p" && order == "progressive"))
+                    precondition(info.useHardwareDecode(for: "mkv") == (duration >= 60 && supported))
+                    info.videoCodec = "av1"
+                    precondition(!info.useHardwareDecode(for: "mp4"))
+                    precondition(info.useHardwareDecode(for: "mkv") == supported)
                 }
             }
         }

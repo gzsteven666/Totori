@@ -279,7 +279,10 @@ extension Engine {
         }
 
         func useHardwareDecode(for ext: String) -> Bool {
-            guard ext == "mkv", duration >= 60, pixelFormat == "yuv420p", progressive else { return false }
+            guard ext == "mkv", pixelFormat == "yuv420p", progressive else { return false }
+            // 随包的 AV1 解码器即使处理短片也需要硬件支持。
+            if videoCodec == "av1" { return true }
+            guard duration >= 60 else { return false }
             return videoCodec == "hevc" || (videoCodec == "h264" && (height ?? 0) >= 1080)
         }
 
