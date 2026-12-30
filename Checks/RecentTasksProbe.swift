@@ -8,8 +8,8 @@ enum RecentTasksProbe {
         _ = NSApplication.shared
         let expect = ProbeReport()
         /// 主线程让出运行循环，直到后台任务收尾；超时视为失败，不无限等待。
-        func wait(_ condition: () -> Bool) -> Bool {
-            let deadline = Date().addingTimeInterval(20)
+        func wait(timeout: TimeInterval = 20, _ condition: () -> Bool) -> Bool {
+            let deadline = Date().addingTimeInterval(timeout)
             while !condition(), Date() < deadline {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.02))
             }
@@ -24,10 +24,10 @@ enum RecentTasksProbe {
         RunLoop.main.run(until: Date().addingTimeInterval(0.04))
         hud.visible = true
         RunLoop.main.run(until: Date().addingTimeInterval(0.3))
-        expect(hud.panel?.isVisible == true && hud.panel?.alphaValue == 1, "新批次不能被上一次的淡出回调隐藏")
+        // AppKit 可能推迟提交帧，先跨过旧动画的结束时刻，再等真实窗口完成状态变化。
+        expect(wait(timeout: 2) { hud.panel?.isVisible == true && hud.panel?.alphaValue == 1 }, "新批次不能被上一次的淡出回调隐藏")
         hud.visible = false
-        RunLoop.main.run(until: Date().addingTimeInterval(0.24))
-        expect(hud.panel?.isVisible == false, "无后续批次时浮层仍能关闭")
+        expect(wait(timeout: 2) { hud.panel?.isVisible == false }, "无后续批次时浮层仍能关闭")
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("totori-recent-\(UUID().uuidString)")
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
