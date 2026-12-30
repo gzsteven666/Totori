@@ -404,10 +404,7 @@ final class FanController {
     func showAtMouse(mode: FanMode = .convert) {
         let urls = selectedFinderFiles()
         guard !urls.isEmpty else {
-            let alert = NSAlert()
-            alert.messageText = "没有选中文件"
-            alert.informativeText = "先在访达里选中文件，再从菜单栏打开滚轮。"
-            alert.runModal()
+            Feedback.alert("没有选中文件", detail: "先在访达里选中文件，再从菜单栏打开滚轮。")
             return
         }
         showMenu(mode: mode, urls: urls)

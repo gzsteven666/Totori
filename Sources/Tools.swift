@@ -43,9 +43,11 @@ enum Feedback {
         CompletionPanel.shared.present(message: message, outputs: outputs, detail: detail, comparisons: comparisons)
     }
 
-    static func alert(_ text: String) {
+    static func alert(_ text: String, detail: String? = nil, button: String? = nil) {
         let alert = NSAlert()
         alert.messageText = text
+        if let detail { alert.informativeText = detail }
+        if let button { alert.addButton(withTitle: button) }
         alert.runModal()
     }
 
@@ -61,10 +63,8 @@ enum Feedback {
 
     static func failure(_ failures: [String]) {
         guard !failures.isEmpty else { return }
-        let alert = NSAlert()
-        alert.messageText = failures.count == 1 ? "有一个文件没成功" : "有 \(failures.count) 个文件没成功"
-        alert.informativeText = failures.joined(separator: "\n")
-        alert.runModal()
+        alert(failures.count == 1 ? "有一个文件没成功" : "有 \(failures.count) 个文件没成功",
+              detail: failures.joined(separator: "\n"))
     }
 }
 
@@ -307,7 +307,7 @@ enum ActionRunner {
         switch action {
         case .airDrop:
             guard let service = NSSharingService(named: .sendViaAirDrop) else {
-                showAlert("这台 Mac 不支持隔空投送")
+                Feedback.alert("这台 Mac 不支持隔空投送", button: "好")
                 return
             }
             service.perform(withItems: urls)
@@ -323,7 +323,8 @@ enum ActionRunner {
                 ?? URL(fileURLWithPath: NSHomeDirectory())
             var failures: [String] = []
             for url in urls {
-                let destination = uniqueURL(downloads.appendingPathComponent(url.lastPathComponent))
+                let preferred = downloads.appendingPathComponent(url.lastPathComponent)
+                let destination = OutputNaming.occupied(preferred) ? OutputNaming.path(for: preferred, suffix: "") : preferred
                 do { try FileManager.default.moveItem(at: url, to: destination) }
                 catch { failures.append("\(url.lastPathComponent)：\(error.localizedDescription)") }
             }
@@ -345,20 +346,5 @@ enum ActionRunner {
         case .reveal:
             NSWorkspace.shared.activateFileViewerSelecting(urls)
         }
-    }
-
-    private static func uniqueURL(_ url: URL) -> URL {
-        guard FileManager.default.fileExists(atPath: url.path) else { return url }
-        let directory = url.deletingLastPathComponent()
-        let base = url.deletingPathExtension().lastPathComponent
-        return OutputNaming.available(in: directory, base: base, ext: url.pathExtension)
-    }
-
-    @MainActor
-    private static func showAlert(_ text: String) {
-        let alert = NSAlert()
-        alert.messageText = text
-        alert.addButton(withTitle: "好")
-        alert.runModal()
     }
 }
