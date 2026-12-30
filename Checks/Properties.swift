@@ -252,6 +252,25 @@ enum Properties {
             }
             try verifyTracks(output)
         }
+        // NTSC 的第 12 / 15 帧在 500.5 ms。带空帧的时间轴允许源文件向上或向下取整。
+        for ticks in [24, 30] {
+            for bias in ["0.499", "0.5"] {
+                let clip = root.appendingPathComponent("取整-\(ticks)-\(bias).mkv")
+                let filter = #"settb=1/1000,setpts=floor(N*1001/\#(ticks)+\#(bias)),select=not(eq(mod(n\,7)\,2))"#
+                let sample = try Shell.run(ffmpeg, ["-v","error","-f","lavfi","-i",
+                    "testsrc2=s=160x96:r=\(ticks * 1000)/1001:d=2", "-i",input.path,
+                    "-map","0:v","-map","1:a","-map","1:s","-c","copy","-c:v","libx264","-vf",filter,
+                    "-fps_mode:v","passthrough","-enc_time_base:v","1/1000",
+                    "-disposition:a","+0","-disposition:s","+0",clip.path])
+                guard sample.status == 0 else { throw ConversionError.failed(sample.stderr) }
+                let output = try Engine.convert(source: clip, format: mkv, to: root) { _ in }
+                let times = try timestamps(clip)
+                guard times.contains(bias == "0.5" ? 501 : 500), try timestamps(output) == times else {
+                    throw ConversionError.failed("半毫秒取整改变了帧时间 \(ticks) \(bias)")
+                }
+                try verifyTracks(output)
+            }
+        }
         for start in [0.25, 1.5, 2.5, 3.5] {
             let out = try TrimExport.run(url: input, start: start, end: start + 1.25, isAudioOnly: false)
             try verifyTracks(out)

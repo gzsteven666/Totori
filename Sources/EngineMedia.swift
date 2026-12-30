@@ -49,7 +49,7 @@ extension Engine {
                 args += ["-c:v", "copy"]
             } else if container == "mkv" {
                 args += videoArguments(for: container, crf: options.videoCRF)
-                if info.videoCodec != nil { args += try mkvTiming(source, fps: info.fps) }
+                if info.videoCodec != nil { args += try mkvTiming(source, rate: info.frameRate) }
             } else {
                 let hevc = format.ext == "hevc"
                 let rate = videoBitrate(options, probe: info, bitsPerPixel: hevc ? 0.06 : (mov ? 0.13 : 0.1),
@@ -103,10 +103,11 @@ extension Engine {
 
     /// 容器声明的帧率不能区分轻微时钟漂移与真正的帧间停顿。只在 MKV 画面重编码时
     /// 读视频包时间戳，不解码。解码次序可能含 B 帧，按显示次序判断。
-    private static func mkvTiming(_ source: URL, fps: Double?) throws -> [String] {
+    private static func mkvTiming(_ source: URL, rate: FrameRate?) throws -> [String] {
         let pass = ["-fps_mode:v", "passthrough"]
         let precise = pass + ["-enc_time_base:v", "demux"]
-        guard let fps, fps.isFinite, fps > 0, let probe = Shell.which("ffprobe") else { return precise }
+        guard let rate, let probe = Shell.which("ffprobe") else { return precise }
+        let fps = rate.fps
         var times: [Double] = []
         let result = try Shell.run(probe, ["-v", "error", "-select_streams", "V:0", "-show_entries",
             "packet=pts_time", "-of", "csv=p=0", source.path], captureOutput: false,
@@ -126,7 +127,11 @@ extension Engine {
             return precise + ["-x264-params", "force-cfr=1"]
         }
         // 存在空帧且正好落在帧网格上时，保留原编码时间基和可变时长的码率控制。
-        let aligned = times.allSatisfy { abs(($0 * fps).rounded() / fps - $0) <= 0.000501 }
+        // 500.5 ms 只能回写成 501，单看绝对误差会把源时间 500 也判为安全。
+        let aligned = times.allSatisfy { time in
+            let tick = (time * fps).rounded() * rate.seconds * 1000 / rate.frames
+            return tick.rounded() == (time * 1000).rounded()
+        }
         return aligned && pairs.allSatisfy({ $1 - $0 > 0.5 / fps }) ? pass : precise
     }
 
@@ -243,6 +248,20 @@ extension Engine {
         var audio = IndexSet()
     }
 
+    /// 保留原始分数，避免 24000/1001 等帧率在半毫秒处被两次浮点除法舍到另一侧。
+    struct FrameRate: Equatable {
+        let frames, seconds: Double
+        var fps: Double { frames / seconds }
+
+        init?(_ value: String) {
+            let parts = value.split(separator: "/", omittingEmptySubsequences: false)
+            guard parts.count <= 2, let n = Double(parts[0]), n.isFinite, n > 0,
+                  let d = Double(parts.count == 1 ? "1" : parts[1]), d.isFinite, d > 0, (n/d).isFinite else { return nil }
+            frames = n
+            seconds = d
+        }
+    }
+
     /// ffprobe 读到的源文件信息；读不到的字段保持 nil / 0，调用方各自回退。
     struct MediaProbe: Equatable {
         var duration: Double = 0
@@ -250,7 +269,8 @@ extension Engine {
         var rotation: Double = 0
         var width: Int?
         var height: Int?
-        var fps: Double?
+        var frameRate: FrameRate?
+        var fps: Double? { frameRate?.fps }
         var videoBitsPerSecond: Int?
         var inspected = false
         var videoCodec: String?
@@ -355,11 +375,7 @@ extension Engine {
             probe.progressive = stream["field_order"] as? String == "progressive"
             probe.width = stream["width"] as? Int
             probe.height = stream["height"] as? Int
-            if let rate = stream["r_frame_rate"] as? String {
-                let parts = rate.split(separator: "/").compactMap { Double($0) }
-                if parts.count == 2, parts[1] > 0 { probe.fps = parts[0] / parts[1] }
-                else if parts.count == 1 { probe.fps = parts[0] }
-            }
+            probe.frameRate = (stream["r_frame_rate"] as? String).flatMap(FrameRate.init)
             if let text = stream["bit_rate"] as? String, let value = Int(text), value > 0 {
                 probe.videoBitsPerSecond = value
             }
