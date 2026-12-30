@@ -485,3 +485,42 @@ end = offset + 3*w*h
 address = offset + 3*(w*y + x) + c
 check("WebP: three contiguous bytes per pixel fit after the PPM header",
       And(address >= offset, address < end, end <= 36000064), *rgb)
+
+# Legacy video containers. Count one output per mapped input, independent of channel count.
+tracks, channels = Ints("audio_tracks audio_channels")
+old_tracks = low(tracks, 1)
+check("legacy: first audio is sufficient", old_tracks == tracks, tracks >= 2, counterexample=True)
+check("legacy: stereo encoder preserves channel count", low(channels, 2) == channels,
+      channels == 6, counterexample=True)
+chosen = If(channels > 2, channels, low(channels, 2))
+check("legacy: surround PCM or mono/stereo retains channels", chosen == channels, channels >= 1)
+embedded, sidecars, total = Ints("embedded_count sidecar_count source_count")
+external = Bool("has_external_subtitles")
+expected = If(external, sidecars, embedded)
+check("legacy: an exclusive destination accounts for the whole source", expected == total,
+      embedded >= 0, sidecars >= 0, If(external, embedded == 0, sidecars == 0),
+      embedded + sidecars == total)
+saved_tracks, saved_channels = Ints("saved_tracks saved_channels")
+check("legacy: track count alone guarantees channel layout", saved_channels == channels,
+      tracks == saved_tracks, tracks == 2, channels > 2, saved_channels == 2, counterexample=True)
+
+# Engine.publish. Model a group with n distinct companion names, followed by the video.
+# Each move is exclusive. Rollback assumes no outside mutation of already moved files,
+# no volume error, and no crash. A group of renames is not a filesystem transaction.
+n, k, j = Ints("companion_count moved_prefix member_index")
+movie_free, sub_free = map(Bool, ("movie_free", "subtitle_free"))
+check("publishing: independent numbering keeps a shared stem",
+      If(movie_free, 1, 2) == If(sub_free, 1, 2), movie_free, Not(sub_free), counterexample=True)
+prefix = [n >= 1, k >= 0, k <= n, j >= 0, j < n]
+old, won = map(Bool, ("member_already_existed", "exclusive_rename_succeeded"))
+owns = j < k
+step = If(won, k + 1, k)
+check("publishing: one more exclusive move extends only the claimed prefix",
+      (j < step) == Or(owns, And(won, j == k)), *prefix, k < n)
+check("publishing: restoring the last member shrinks exactly that prefix",
+      And(k - 1 >= 0, k - 1 < k, (j < k-1) == And(owns, j != k-1)), *prefix, k > 0)
+published = And(k == n, movie_free)
+check("publishing: video implies ownership of each subtitle", Implies(published, And(owns, Not(old))),
+      *prefix, Implies(owns, Not(old)))
+check("publishing: skipping rollback leaves no orphaned files", Implies(Not(published), Not(owns)),
+      *prefix, k == n, Not(movie_free), counterexample=True)
