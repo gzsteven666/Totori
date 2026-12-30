@@ -870,10 +870,16 @@ enum Properties {
         }
         let extra = openFiles() - before
         guard extra < 4 else { throw ConversionError.failed("启动失败后多了 \(extra) 个文件描述符") }
+        // 早退可能在写入期间关闭读端。SIGPIPE 不能终止主进程，写不完也不能视为成功。
+        let large = Data(repeating: 0x46, count: 2_000_000)
+        let early = try Shell.run("/usr/bin/true", [], stdin: large)
+        precondition(early.status != 0)
         for length in [0,1,4095,65535,65536,131073] {
             let file = root.appendingPathComponent("pipe")
             let string = String(repeating: "a", count: length) + "界\n尾巴"
             try Data(string.utf8).write(to: file)
+            let echo = try Shell.run("/bin/cat", [], stdin: Data(string.utf8), captureOutput: true)
+            precondition(echo.status == 0 && echo.stdout == string)
             let raw = try Shell.run("/bin/cat", [file.path], captureOutput: true)
             precondition(raw.status == 0 && raw.stdout == string)
             var lines = [String]()
@@ -971,6 +977,48 @@ enum Properties {
                 precondition(original == after && CGImageSourceCreateWithURL(output as CFURL, nil) != nil)
             }
         }
+        if let webp { try webPPipe(root, webp) }
         print("PASS images")
+    }
+
+    /// 对照旧的 ImageIO → PNG → cwebp 路径，逐字节检查色彩、行尾和 EXIF。
+    static func webPPipe(_ root: URL, _ format: OutputFormat) throws {
+        let png = root.appendingPathComponent("reference.png")
+        let ref = root.appendingPathComponent("reference.webp")
+        let plan = ConversionPlan(format: format, directory: root)
+        let quality = String(Int(plan.options.jpegQuality * 100))
+        for (width, height) in [(1, 1), (13, 7), (127, 80), (1920, 51)] {
+            for space in [CGColorSpace.sRGB, CGColorSpace.displayP3] {
+                let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                    space: CGColorSpace(name: space)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+                for y in 0..<height {
+                    ctx.setFillColor(red: CGFloat(y % 4)/3, green: 0.17, blue: CGFloat(y % 5)/4, alpha: 1)
+                    ctx.fill(CGRect(x: y % width, y: y, width: width, height: 1))
+                }
+                for orientation in [1, 6] {
+                    let jpeg = root.appendingPathComponent("photo-\(width)-\(orientation).jpg")
+                    let dest = CGImageDestinationCreateWithURL(jpeg as CFURL, UTType.jpeg.identifier as CFString, 1, nil)!
+                    CGImageDestinationAddImage(dest, ctx.makeImage()!, [kCGImagePropertyOrientation: orientation] as CFDictionary)
+                    precondition(CGImageDestinationFinalize(dest))
+                    let source = CGImageSourceCreateWithURL(jpeg as CFURL, nil)!
+                    let original = try Data(contentsOf: jpeg)
+                    let count = Engine.webPPixels(source)?.count
+                    if space == CGColorSpace.sRGB {
+                        precondition(count == width * height * 3 + "P6\n\(width) \(height)\n255\n".utf8.count)
+                    } else { precondition(count == nil) }
+                    let image = CGImageDestinationCreateWithURL(png as CFURL, UTType.png.identifier as CFString, 1, nil)!
+                    if let baked = Engine.orientationBaked(source) { CGImageDestinationAddImage(image, baked, nil) }
+                    else { CGImageDestinationAddImageFromSource(image, source, 0, nil) }
+                    precondition(CGImageDestinationFinalize(image))
+                    let reference = try Shell.run(Shell.which("cwebp")!, ["-quiet", "-q", quality, "-mt", "-o", ref.path, png.path])
+                    let output = try plan.write(jpeg)
+                    let after = try Data(contentsOf: jpeg)
+                    precondition(original == after && reference.status == 0)
+                    precondition(FileManager.default.contentsEqual(atPath: ref.path, andPath: output.path),
+                                 "WebP \(space) \(width)×\(height) orientation=\(orientation)")
+                }
+            }
+        }
+        print("PASS WebP JPEG RGB pipe and PNG fallback")
     }
 }

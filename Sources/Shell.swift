@@ -121,6 +121,7 @@ enum Shell {
     @discardableResult
     static func run(_ executable: String,
                     _ arguments: [String],
+                    stdin: Data? = nil,
                     stdoutTo file: URL? = nil,
                     captureOutput: Bool? = nil,
                     timeout: TimeInterval = 0,
@@ -147,6 +148,13 @@ enum Shell {
         process.environment = environment
         let control = ProcessControl(process)
 
+        let input = stdin.map { _ in Pipe() }
+        if let input {
+            guard fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
+                return Result(status: 1, stdout: "", stderr: "无法配置输入管道", timedOut: false)
+            }
+            process.standardInput = input
+        }
         let errPipe = Pipe()
         process.standardError = errPipe
 
@@ -213,6 +221,12 @@ enum Shell {
                 if !pending.isEmpty { emit(pending) }
             }
         }
+        // 读线程先就绪。取消或子进程提前退出时，写入返回 EPIPE，不能让 SIGPIPE 终止应用。
+        var sent = true
+        if let stdin, let writer = input?.fileHandleForWriting {
+            do { try writer.write(contentsOf: stdin) } catch { sent = false }
+            try? writer.close()
+        }
         exited.wait()
         let timedOut = control.finish()
         try cancellation?.check()
@@ -220,7 +234,7 @@ enum Shell {
         _ = readers.wait(timeout: .now() + 2)
 
         return lock.withLock {
-            Result(status: process.terminationStatus, stdout: String(decoding: output, as: UTF8.self),
+            Result(status: sent ? process.terminationStatus : 1, stdout: String(decoding: output, as: UTF8.self),
                    stderr: String(decoding: errors, as: UTF8.self), timedOut: timedOut)
         }
     }
