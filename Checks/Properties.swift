@@ -13,7 +13,8 @@ enum Properties {
         media()
         remux()
         toolsAndQuality()
-        try batches(root)
+        try batches(root, ext: "jpg")
+        try batches(root, ext: "webp")
         try streamOrder()
         try pages(root)
         documents(root)
@@ -243,9 +244,11 @@ enum Properties {
         print("PASS tools and quality")
     }
 
-    static func batches(_ root: URL) throws {
-        let jpg = FormatCatalog.images.first { $0.ext == "jpg" }!
+    static func batches(_ root: URL, ext: String) throws {
+        let format = FormatCatalog.images.first { $0.ext == ext }!
         let fm = FileManager.default
+        let root = root.appendingPathComponent(ext)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
         let ctx = CGContext(data: nil, width: 128, height: 80, bitsPerComponent: 8, bytesPerRow: 0,
                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         var inputs = [URL]()
@@ -256,21 +259,33 @@ enum Properties {
             try Engine.writeBitmap(ctx.makeImage()!, to: url)
             inputs.append(url)
         }
+        if ext == "webp" {
+            let width = ConversionService.imageWidth(inputs[...], format: format, cancellation: ConversionCancellation())
+            if ProcessInfo.processInfo.activeProcessorCount >= 4 && width < 2 {
+                throw ConversionError.failed("小图未能分组输出 WebP")
+            }
+            guard Shell.which("cwebp") != nil else { print("SKIP WebP encoding (cwebp unavailable)"); return }
+        }
         let original = try inputs.map { try Data(contentsOf: $0) }
         let reference = try inputs.map { source in
-            let out = try Engine.convert(source: source, format: jpg, to: root.appendingPathComponent("串行")) { _ in }
+            let out = try Engine.convert(source: source, format: format, to: root.appendingPathComponent("串行")) { _ in }
             return try Data(contentsOf: out)
         }
         for n in [1,2,3,4,5,9,13] {
             let token = ConversionCancellation()
             let urls = Array(inputs.prefix(n))
             var cursor = 0
-            let results = ConversionService.batch(urls, format: jpg, options: .none, cancellation: token,
+            var previous = 0.0
+            let results = ConversionService.batch(urls, format: format, options: .none, cancellation: token,
                 start: { range in
                     precondition(range.lowerBound == cursor && (1...8).contains(range.count))
                     cursor = range.upperBound
+                    previous = 0
+                }, progress: { i, value, fraction in
+                    precondition(i < cursor && (0...1).contains(value) && (previous...1).contains(fraction))
+                    previous = fraction
                 }, finish: { end, items in
-                    precondition(end == cursor && items.allSatisfy(\.ok))
+                    precondition(end == cursor && previous == 1 && items.allSatisfy(\.ok))
                 })
             precondition(results.map(\.source) == urls && Set(results.compactMap(\.output)).count == n)
             for (i,item) in results.enumerated() {
@@ -279,11 +294,21 @@ enum Properties {
             }
         }
         let token = ConversionCancellation()
-        let stopped = ConversionService.batch(inputs, format: jpg, options: .none, cancellation: token,
+        let stopped = ConversionService.batch(inputs, format: format, options: .none, cancellation: token,
                                                finish: { _,_ in token.cancel() })
         let done = stopped.prefix(while: \.ok).count
         precondition((1...8).contains(done) && stopped.count == inputs.count && stopped.dropFirst(done).allSatisfy(\.cancelled))
-        let compressed = ConversionService.batch(inputs, format: jpg, options: .make(.balanced),
+        let cancel = ConversionCancellation()
+        let interruptedDir = root.appendingPathComponent("组内取消")
+        try fm.createDirectory(at: interruptedDir, withIntermediateDirectories: false)
+        let interrupted = ConversionService.batch(inputs, format: format, options: .none, cancellation: cancel,
+            directory: { _ in interruptedDir }, progress: { _, value, _ in
+                if value == 1 { cancel.cancel() }
+            })
+        let leftover = try fm.contentsOfDirectory(atPath: interruptedDir.path)
+        precondition(leftover.isEmpty)
+        precondition(interrupted.count == inputs.count && interrupted.allSatisfy { $0.cancelled && $0.output == nil })
+        let compressed = ConversionService.batch(inputs, format: format, options: .make(.balanced),
                                                   cancellation: ConversionCancellation(), compress: true)
         precondition(compressed.allSatisfy { $0.keptOriginal || ($0.ok && $0.outputSummary?.isSmaller == true) })
         let current = try inputs.map { try Data(contentsOf: $0) }
@@ -292,12 +317,22 @@ enum Properties {
         try fm.createDirectory(at: duplicate.deletingLastPathComponent(), withIntermediateDirectories: true)
         try fm.copyItem(at: inputs[1], to: duplicate)
         let collision = [inputs[0], duplicate]
-        precondition(ConversionService.imageWidth(collision[...], format: jpg, cancellation: ConversionCancellation()) == 1)
+        precondition(ConversionService.imageWidth(collision[...], format: format, cancellation: ConversionCancellation()) == 1)
         let dest = root.appendingPathComponent("同名")
-        let pair = ConversionService.batch(collision, format: jpg, options: .none,
+        let pair = ConversionService.batch(collision, format: format, options: .none,
                                            cancellation: ConversionCancellation(), directory: { _ in dest })
-        precondition(pair.compactMap { $0.output?.lastPathComponent } == ["图组-0.jpg","图组-0 2.jpg"])
-        print("PASS batch ordering, cancellation, compression and collisions")
+        precondition(pair.compactMap { $0.output?.lastPathComponent } == ["图组-0.\(ext)","图组-0 2.\(ext)"])
+        // “原名”避让已有文件时会占用“原名 2”，两种顺序都要让先来的文件先选名。
+        for n in [2, 3, 10] {
+            let numbered = root.appendingPathComponent("图组-0 \(n).png")
+            try fm.copyItem(at: inputs[n], to: numbered)
+            for order in [[inputs[0], numbered], [numbered, inputs[0]]] {
+                guard ConversionService.imageWidth(order[...], format: format, cancellation: ConversionCancellation()) == 1 else {
+                    throw ConversionError.failed("带编号的文件可能抢占同组输出名 \(order.map(\.lastPathComponent))")
+                }
+            }
+        }
+        print("PASS \(ext) batch ordering, progress, cancellation, compression and collisions")
     }
 
     static func streamOrder() throws {

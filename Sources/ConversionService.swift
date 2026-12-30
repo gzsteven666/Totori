@@ -36,21 +36,27 @@ enum ConversionService {
         }
     }
 
-    /// 大批量静态图按小组并行。同名、超大、动画和外部编码任务按输入顺序串行处理。
+    /// 大批量静态图按小组并行。同名、超大和动画任务按输入顺序串行处理。
     static func imageWidth(_ urls: ArraySlice<URL>, format: OutputFormat, cancellation: ConversionCancellation) -> Int {
         guard urls.count > 1, format.kind == .image,
-              ["jpg","png","tiff","bmp","heic"].contains(format.ext) else { return 1 }
-        var stems = Set<String>()
-        // 总像素预算沿用原四张 1200 万像素上限。小图可使用更多核心。
-        var remaining = 48_000_000
+              ["jpg","png","tiff","bmp","heic","webp"].contains(format.ext) else { return 1 }
+        var names = [(stem: String, parent: String?)]()
+        // cwebp 有独立的像素缓冲，将同组总预算减半。单张仍不超过 1200 万像素。
+        var remaining = format.ext == "webp" ? 24_000_000 : 48_000_000
         let limit = min(8, max(1, ProcessInfo.processInfo.activeProcessorCount - 2))
         for (i, url) in urls.prefix(limit).enumerated() {
+            let stem = url.deletingPathExtension().lastPathComponent.lowercased()
+            // 已有 a.webp 时，a 与 a 2 都可能选中 a 2.webp。a 2 和 a 3 之间仍可并行。
+            let parent = stem.lastIndex(of: " ").flatMap { space in
+                (Int(stem[stem.index(after: space)...]) ?? 0) > 1 ? String(stem[..<space]) : nil
+            }
             guard !cancellation.isCancelled, ["jpg","jpeg","png","heic"].contains(url.pathExtension.lowercased()),
-                  stems.insert(url.deletingPathExtension().lastPathComponent.lowercased()).inserted,
+                  !names.contains(where: { $0.stem == stem || $0.stem == parent || $0.parent == stem }),
                   let source = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetCount(source) == 1,
                   let p = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
                   let w = p[kCGImagePropertyPixelWidth] as? Int, let h = p[kCGImagePropertyPixelHeight] as? Int,
                   w > 0, h > 0, w <= min(remaining, 12_000_000) / h else { return max(1, i) }
+            names.append((stem, parent))
             remaining -= w * h
         }
         return min(limit, urls.count)
