@@ -9,7 +9,7 @@ extension Engine {
     static let mediaStallTimeout: TimeInterval = 120
     static let sourceTiming = ["-fps_mode:v", "passthrough", "-enc_time_base:v", "demux"]
 
-    func convertMedia() throws -> [String] {
+    func convertMedia(encoder: NSLock?) throws -> [String] {
         guard let ffmpeg = Shell.which("ffmpeg") else {
             throw ConversionError.toolMissing("需要 ffmpeg（brew install ffmpeg）")
         }
@@ -37,7 +37,7 @@ extension Engine {
         args += Self.streamMapping(for: format.ext)
 
         // GIF 动图转视频：H.264/HEVC/VP9 要求宽高为偶数、4:2:0 采样；透明处会变成黑底
-        if ext == "gif", multi, !Self.externalSubtitleContainers.contains(container) {
+        if ext == "gif", Self.embeddedSubtitleContainers.contains(container) {
             args += ["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p"]
         }
 
@@ -84,8 +84,13 @@ extension Engine {
         let frame = destination.deletingLastPathComponent().appendingPathComponent("frame-\(UUID().uuidString).tiff")
         let output = isCover ? frame : destination
         defer { if isCover { try? FileManager.default.removeItem(at: frame) } }
+        // 并发探测、流复制与校验。批内只让一个 FFmpeg 重编码画面，避免争抢硬件会话。
+        let gate = multi && !copy.video ? encoder : nil
         let result = try Self.runMedia(args + subtitles.embedded, cleanup: { try? FileManager.default.removeItem(at: output) }) {
-            try Self.encode(ffmpeg, $0, to: output, duration: duration,
+            gate?.lock()
+            defer { gate?.unlock() }
+            try ConversionCancellation.current?.check()
+            return try Self.encode(ffmpeg, $0, to: output, duration: duration,
                        preserveTiming: clock != nil, subtitles: subtitles, progress: progress)
         }
         guard result.status == 0, FileManager.default.fileExists(atPath: output.path) else {
@@ -228,7 +233,8 @@ extension Engine {
     }
 
     static let externalSubtitleContainers: Set<String> = ["avi", "wmv"]
-    static let multiTrackContainers = externalSubtitleContainers.union(["mp4", "mov", "mkv", "webm"])
+    static let embeddedSubtitleContainers: Set<String> = ["mp4", "mov", "mkv", "webm"]
+    static let multiTrackContainers = externalSubtitleContainers.union(embeddedSubtitleContainers)
 
     static func streamMapping(for ext: String) -> [String] {
         switch ext {

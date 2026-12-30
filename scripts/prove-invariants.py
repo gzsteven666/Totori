@@ -524,3 +524,19 @@ check("publishing: video implies ownership of each subtitle", Implies(published,
       *prefix, Implies(owns, Not(old)))
 check("publishing: skipping rollback leaves no orphaned files", Implies(Not(published), Not(owns)),
       *prefix, k == n, Not(movie_free), counterexample=True)
+
+# One batch can run its FFprobe checks in parallel with a prior encode. Only acquisition
+# under the batch's encoder lock can admit a non-copy job. Progress is checked separately.
+workers, jobs, active = Ints("logical_cores clip_group occupied_encoders")
+done, waiting, cancelled, copying = map(Bool, ("encode_returned", "media_pending", "cancel_seen", "stream_copy"))
+width = low(4, high(1, workers - 2))
+check("movie batch: bounded independent work", And(jobs >= 1, jobs <= 4, jobs <= workers),
+      workers >= 1, jobs >= 1, jobs <= width)
+remaining = active - If(done, 1, 0)
+enter = And(waiting, Not(cancelled), Not(copying), remaining == 0)
+current = remaining + If(enter, 1, 0)
+lock_state = [active >= 0, active <= 1, Implies(done, active == 1)]
+check("movie batch: one encoder and no new admission after observed cancellation",
+      And(current >= 0, current <= 1, Implies(cancelled, current == remaining)), *lock_state)
+check("movie batch: limiting group size alone serializes the encoders", jobs <= 1,
+      workers >= 4, jobs >= 1, jobs <= width, counterexample=True)

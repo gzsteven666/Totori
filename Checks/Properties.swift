@@ -207,6 +207,45 @@ enum Properties {
             }
         }
         try verifyTracks(input)
+        // 同批的短片独立探测，画面逐个编码。结果严格跟随输入顺序。
+        let fm = FileManager.default
+        let destination = root.appendingPathComponent("视频批量")
+        let plan = ConversionPlan(format: mkv, directory: destination)
+        let sources = try (0..<5).map { i in
+            let file = root.appendingPathComponent("短片-\(i).mkv")
+            try fm.copyItem(at: input, to: file)
+            return file
+        }
+        func width(_ urls: [URL]) -> Int {
+            plan.group(urls[...], cancellation: ConversionCancellation()).count
+        }
+        precondition(width(sources) == min(4, max(1, ProcessInfo.processInfo.activeProcessorCount - 2)))
+        let numbered = root.appendingPathComponent("短片-0 2.mov")
+        try fm.copyItem(at: input, to: numbered)
+        precondition(width([numbered,sources[0]]) == 1 && width([sources[0],numbered]) == 1)
+        let tooLarge = root.appendingPathComponent("长片.mkv")
+        try Data().write(to: tooLarge)
+        let handle = try FileHandle(forWritingTo: tooLarge)
+        try handle.truncate(atOffset: 32 * 1024 * 1024 + 1)
+        try handle.close()
+        precondition(width([tooLarge,sources[1]]) == 1 && width([sources[1],tooLarge]) == 1)
+        let linked = root.appendingPathComponent("指向长片.mkv")
+        try fm.createSymbolicLink(at: linked, withDestinationURL: tooLarge)
+        precondition(width([sources[0],linked]) == 1)
+        let token = ConversionCancellation()
+        let interrupted = plan.batch(sources, cancellation: token, progress: { _,_,_ in token.cancel() })
+        precondition(interrupted.allSatisfy { $0.outcome == .cancelled })
+        let left = try fm.contentsOfDirectory(atPath: destination.path)
+        precondition(left.isEmpty)
+        let batch = plan.batch(sources)
+        precondition(batch.map(\.source) == sources && batch.allSatisfy(\.ok))
+        for (src, result) in zip(sources, batch) {
+            guard let out = result.output, src.lastPathComponent == out.lastPathComponent else {
+                throw ConversionError.failed("视频批次文件顺序改变")
+            }
+            try verifyTracks(out)
+        }
+        print("PASS video preparation, ordering, cancellation and track preservation")
         // 旧容器的两条音轨与两条同名外挂字幕。仅第二个文件重名也必须给全组换名。
         let surround = root.appendingPathComponent("多声道.mkv")
         let mix = try Shell.run(ffmpeg, ["-v","error","-i",input.path,"-map","0","-c","copy",

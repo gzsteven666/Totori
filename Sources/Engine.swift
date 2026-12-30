@@ -169,8 +169,8 @@ struct Engine {
 
 extension ConversionPlan {
     /// 在调用者已选定的队列执行。直接写入与批量写入共享同一组选项。
-    func write(_ source: URL, cancellation: ConversionCancellation? = nil, images: Engine.Workspace? = nil,
-               preparedImage: CGImageSource? = nil, preparedDocument: URL? = nil,
+    func write(_ source: URL, cancellation: ConversionCancellation? = nil, batch: BatchResources? = nil,
+               preparedImage: CGImageSource? = nil,
                progress: @escaping (Double) -> Void = { _ in }) throws -> URL {
         let cancellation = cancellation ?? ConversionCancellation.current
         try cancellation?.check()
@@ -185,7 +185,8 @@ extension ConversionPlan {
         } else {
             base = source.deletingPathExtension().lastPathComponent
         }
-        let shared = kind == .image && images?.directory == directory ? images : nil
+        let preparedDocument = batch?.documents?.take(source)
+        let shared = kind == .image && batch?.images?.directory == directory ? batch?.images : nil
         let workspace = try shared ?? Engine.Workspace(directory)
         let staging = workspace.root
         let filename = ext.isEmpty ? base : "\(base).\(ext)"
@@ -213,7 +214,7 @@ extension ConversionPlan {
             switch kind {
             case .media,
                  .image where FormatCatalog.animatedOnlyImageExts.contains(ext):
-                companions = try job.convertMedia()
+                companions = try job.convertMedia(encoder: batch?.encoder)
             case .image where FormatCatalog.iconExts.contains(ext):
                 try job.convertIcon()
             case .image:
