@@ -35,8 +35,8 @@ enum TrimExport {
         let failure = "导出失败：\(ext.uppercased()) 容器无法用当前编码器写出"
 
         func encode(_ source: [String]) throws -> Double {
-            let args = ["-y"] + source + output + [destination.path]
-            let result = try Shell.run(ffmpeg, args, timeout: 300)
+            let result = try Engine.encode(ffmpeg, ["-nostdin", "-y"] + source + output,
+                                           to: destination, duration: wanted)
             guard result.status == 0 else {
                 let reason = result.stderr.isEmpty ? "ffmpeg 退出码 \(result.status)" : String(result.stderr.suffix(240))
                 throw ConversionError.failed("\(failure)（\(reason)）")

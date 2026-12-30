@@ -170,6 +170,22 @@ enum Properties {
             "-metadata:s:s:0", "language=eng", "-metadata:s:s:1", "language=jpn", input.path])
         guard make.status == 0 else { throw ConversionError.failed(make.stderr) }
         let original = try Data(contentsOf: input)
+        // 时钟有偏差的录屏。把每个包的时间戳向前挪 N 毫秒，默认按 24 fps 取整会丢帧。
+        let drift = root.appendingPathComponent("时钟偏差.mkv")
+        let shift = try Shell.run(ffmpeg, ["-v", "error", "-i", input.path, "-map", "0", "-c", "copy",
+            "-bsf:v", "setts=pts=PTS-N:dts=DTS-N", drift.path])
+        guard shift.status == 0 else { throw ConversionError.failed(shift.stderr) }
+        let mkv = FormatCatalog.medias.first { $0.ext == "mkv" }!
+        let converted = try Engine.convert(source: drift, format: mkv, to: root) { _ in }
+        func timestamps(_ file: URL) throws -> [Int] {
+            let data = try Shell.run(probe, ["-v", "error", "-select_streams", "v:0", "-show_entries",
+                "packet=pts", "-of", "csv=p=0", file.path], captureOutput: true)
+            return data.stdout.split(separator: "\n").compactMap { Int($0) }.sorted()
+        }
+        let expected = try timestamps(drift), saved = try timestamps(converted)
+        guard expected.count == 120, expected == saved else {
+            throw ConversionError.failed("重编码时钟偏差视频后帧时间戳不同 \(expected.count) → \(saved.count)")
+        }
         for start in [0.25, 1.5, 2.5, 3.5] {
             let out = try TrimExport.run(url: input, start: start, end: start + 1.25, isAudioOnly: false)
             let track = try Shell.run(probe, ["-v","error","-show_entries","stream=codec_type:stream_tags=language",

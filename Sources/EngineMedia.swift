@@ -76,31 +76,9 @@ extension Engine {
         let frame = destination.deletingLastPathComponent().appendingPathComponent("frame-\(UUID().uuidString).tiff")
         let output = isCover ? frame : destination
         defer { if isCover { try? FileManager.default.removeItem(at: frame) } }
-        let tail = ["-progress", "pipe:1", "-nostats", output.path]
-
-        // 只要输出时间还在推进就一直等；ffmpeg 即使卡住也会周期性打印进度行，
-        // 所以仅把 out_time_us 变化算作"有进展"，长视频不再被固定上限误杀。
-        func run(_ arguments: [String]) throws -> Shell.Result {
-            var lastValue = ""
-            return try Shell.run(ffmpeg, arguments, captureOutput: false, idleTimeout: mediaStallTimeout, isProgress: { line in
-                guard line.hasPrefix("out_time_us=") else { return false }
-                let value = String(line.dropFirst("out_time_us=".count))
-                defer { lastValue = value }
-                return value != lastValue && value != "N/A"
-            }) { line in
-                guard duration > 0, line.hasPrefix("out_time_us=") else { return }
-                let raw = line.dropFirst("out_time_us=".count)
-                if let us = Double(raw) {
-                    progress(min(0.99, max(0.02, us / (duration * 1_000_000))))
-                }
-            }
-        }
-
-        let result = try runMedia(args + subtitles + tail,
-                                  cleanup: { try? FileManager.default.removeItem(at: destination) }, run: run)
-        if result.timedOut {
-            try? FileManager.default.removeItem(at: destination)
-            throw ConversionError.failed("转码已 \(Int(mediaStallTimeout)) 秒没有进展，疑似卡住，已中止")
+        let result = try runMedia(args + subtitles, cleanup: { try? FileManager.default.removeItem(at: output) }) {
+            try encode(ffmpeg, $0, to: output, duration: duration,
+                       preserveTiming: container == "mkv" && !copy.video, progress: progress)
         }
         guard result.status == 0, FileManager.default.fileExists(atPath: output.path) else {
             throw ConversionError.failed(mediaError(result.stderr, isCover: isCover))
@@ -113,6 +91,41 @@ extension Engine {
         }
         if isCover { try writeCoverFrame(frame, to: destination) }
         progress(1.0)
+    }
+
+    /// 转码和修剪共用空闲超时，处理中的长视频没有固定时限。
+    static func encode(_ ffmpeg: String, _ args: [String], to output: URL, duration: Double,
+                       preserveTiming: Bool = false, progress: @escaping (Double) -> Void = { _ in }) throws -> Shell.Result {
+        var adjusted = false
+        func attempt(_ timing: [String]) throws -> Shell.Result {
+            var last: Int64?
+            adjusted = false
+            let command = args + timing + ["-progress", "pipe:1", "-nostats", output.path]
+            let result = try Shell.run(ffmpeg, command, captureOutput: false, idleTimeout: mediaStallTimeout,
+                                       isProgress: { line in
+                let pair = line.split(separator: "=", maxSplits: 1)
+                guard pair.count == 2, let value = Int64(pair[1]) else { return false }
+                if pair[0] == "drop_frames" || pair[0] == "dup_frames" {
+                    if value > 0 { adjusted = true }
+                    return false
+                }
+                guard pair[0] == "out_time_us", value != last else { return false }
+                last = value
+                if duration > 0 { progress(min(0.99, max(0.02, Double(value) / (duration * 1_000_000)))) }
+                return true
+            })
+            if result.timedOut {
+                throw ConversionError.failed("转码已 \(Int(mediaStallTimeout)) 秒没有进展，疑似卡住，已中止")
+            }
+            return result
+        }
+
+        let result = try attempt([])
+        guard preserveTiming, result.status == 0, adjusted else { return result }
+        // 只有同步器报告丢帧或补帧时才重试。单独 passthrough 仍可能把不同时间戳舍入到同一帧。
+        let exact = try attempt(["-fps_mode:v", "passthrough", "-enc_time_base:v", "demux"])
+        guard !adjusted else { throw ConversionError.failed("无法保留原视频帧时间，已停止导出") }
+        return exact
     }
 
     /// 按输出容器挑编码器：以前一律 H264/AAC 再套 .mp3/.wav/.webm，产物是空文件
