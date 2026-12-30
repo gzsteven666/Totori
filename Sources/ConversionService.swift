@@ -81,14 +81,19 @@ enum ConversionService {
     static func batch(_ urls: [URL], format: OutputFormat, options: CompressionOptions,
                       cancellation: ConversionCancellation, strip: Bool = false, compress: Bool = false,
                       onPrepared: (DocumentPrefetch?) -> Void = { _ in },
-                      directory: @escaping (Int) -> URL? = { _ in nil },
+                      directory: URL? = nil,
                       start: (Range<Int>) -> Void = { _ in },
                       progress: @escaping (Int, Double, Double) -> Void = { _,_,_ in },
                       finish: (Int, [ConversionResult]) -> Void = { _,_ in }) -> [ConversionResult] {
         let documents = format.kind == .document && !compress ? queue.sync {
             DocumentPrefetch(sources: urls, format: format, options: options, cancellation: cancellation)
         } : nil
-        defer { withExtendedLifetime(documents) {} }
+        // 首个输出目录中的批量图片共用隔离区。同批不同目录仍就地写入，避免跨卷发布。
+        let images: Engine.Workspace?
+        if format.kind == .image, urls.count > 1, !cancellation.isCancelled {
+            images = try? Engine.Workspace(directory ?? urls[0].deletingLastPathComponent())
+        } else { images = nil }
+        defer { withExtendedLifetime((documents, images)) {} }
         onPrepared(documents)
         var results: [ConversionResult] = []
         while results.count < urls.count {
@@ -115,8 +120,8 @@ enum ConversionService {
                         let before = byteCount(url)
                         if compress && before == nil { throw ConversionError.failed("读不到文件大小：\(url.lastPathComponent)") }
                         let output = try Engine.convert(source: url, format: format,
-                            to: directory(index) ?? url.deletingLastPathComponent(), stripMetadata: strip,
-                            options: options, cancellation: cancellation, preparedDocument: documents?.take(url)) { value in
+                            to: directory ?? url.deletingLastPathComponent(), stripMetadata: strip,
+                            options: options, cancellation: cancellation, images: images, preparedDocument: documents?.take(url)) { value in
                             lock.lock()
                             defer { lock.unlock() }
                             fractions[offset] = max(fractions[offset], min(1, value))

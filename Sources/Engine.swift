@@ -5,6 +5,18 @@ import Darwin
 
 enum Engine {
 
+    /// 与目标同卷，作用域结束时一并回收编码器可能产生的附属文件。
+    final class Workspace {
+        let directory: URL
+        let root: URL
+        init(_ directory: URL) throws {
+            self.directory = directory
+            root = directory.appendingPathComponent(".totori-output-\(UUID())", isDirectory: true)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        }
+        deinit { try? FileManager.default.removeItem(at: root) }
+    }
+
     /// 执行一次转换，返回输出文件 URL。
     static func convert(source: URL,
                         format: OutputFormat,
@@ -12,6 +24,7 @@ enum Engine {
                         stripMetadata: Bool = false,
                         options: CompressionOptions = .none,
                         cancellation: ConversionCancellation? = nil,
+                        images: Workspace? = nil,
                         preparedDocument: URL? = nil,
                         progress: @escaping (Double) -> Void) throws -> URL {
         let cancellation = cancellation ?? ConversionCancellation.current
@@ -26,10 +39,12 @@ enum Engine {
         } else {
             base = source.deletingPathExtension().lastPathComponent
         }
-        let staging = directory.appendingPathComponent(".totori-output-\(UUID())", isDirectory: true)
-        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: staging) }
-        let pending = staging.appendingPathComponent(ext.isEmpty ? base : "\(base).\(ext)")
+        let shared = kind == .image && images?.directory == directory ? images : nil
+        let workspace = try shared ?? Workspace(directory)
+        defer { withExtendedLifetime(workspace) {} }
+        let staging = workspace.root
+        let filename = ext.isEmpty ? base : "\(base).\(ext)"
+        let pending = staging.appendingPathComponent(shared == nil ? filename : "\(UUID()).\(ext)", isDirectory: false)
 
         // 没有扩展名（或扩展名不认识）的文件按文件头识别过类型；LibreOffice 等引擎仍要靠扩展名判断，
         // 所以在暂存目录里放一个带正确扩展名的符号链接当输入。输出名仍沿用原文件名。
@@ -89,7 +104,8 @@ enum Engine {
             }
             try cancellation?.check()
             // 发布后即为完成的文件；后到的取消保留这一结果，在下个文件前停止。
-            let preferred = directory.appendingPathComponent(produced.lastPathComponent, isDirectory: produced.hasDirectoryPath)
+            let name = shared == nil ? produced.lastPathComponent : filename
+            let preferred = directory.appendingPathComponent(name, isDirectory: produced.hasDirectoryPath)
             return try publish(produced, as: preferred)
         }
     }

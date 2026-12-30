@@ -377,7 +377,7 @@ enum Properties {
         let interruptedDir = root.appendingPathComponent("组内取消")
         try fm.createDirectory(at: interruptedDir, withIntermediateDirectories: false)
         let interrupted = ConversionService.batch(inputs, format: format, options: .none, cancellation: cancel,
-            directory: { _ in interruptedDir }, progress: { _, value, _ in
+            directory: interruptedDir, progress: { _, value, _ in
                 if value == 1 { cancel.cancel() }
             })
         let leftover = try fm.contentsOfDirectory(atPath: interruptedDir.path)
@@ -398,7 +398,7 @@ enum Properties {
         try fm.copyItem(at: inputs[0], to: noExtension)
         let mixed = ConversionService.batch([broken, noExtension, inputs[1]], format: format,
                                              options: .none, cancellation: ConversionCancellation(),
-                                             directory: { _ in interruptedDir })
+                                             directory: interruptedDir)
         precondition(mixed[0].error != nil && mixed.compactMap(\.output).count == 2)
         let saved = try mixed.compactMap(\.output).map { try Data(contentsOf: $0) }
         let names = try fm.contentsOfDirectory(atPath: interruptedDir.path).sorted()
@@ -410,7 +410,7 @@ enum Properties {
         precondition(ConversionService.imageWidth(collision[...], format: format, cancellation: ConversionCancellation()) == 1)
         let dest = root.appendingPathComponent("同名")
         let pair = ConversionService.batch(collision, format: format, options: .none,
-                                           cancellation: ConversionCancellation(), directory: { _ in dest })
+                                           cancellation: ConversionCancellation(), directory: dest)
         precondition(pair.compactMap { $0.output?.lastPathComponent } == ["图组-0.\(ext)","图组-0 2.\(ext)"])
         // “原名”避让已有文件时会占用“原名 2”，两种顺序都要让先来的文件先选名。
         for n in [2, 3, 10] {

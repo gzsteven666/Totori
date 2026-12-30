@@ -115,7 +115,7 @@ private func runChecks() {
         let start = DispatchTime.now().uptimeNanoseconds
         var batch: DocumentPrefetch?
         let results = ConversionService.batch(urls, format: format, options: .none, cancellation: ConversionCancellation(),
-                                              onPrepared: { batch = $0 }, directory: { _ in directory })
+                                              onPrepared: { batch = $0 }, directory: directory)
         guard results.allSatisfy(\.ok) else { print(results.compactMap(\.error)); exit(1) }
         let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
         print("hits=\(batch?.hits ?? 0)（\(String(format: "%.6f", elapsed)) 秒）")

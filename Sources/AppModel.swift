@@ -239,7 +239,7 @@ final class AppModel: ObservableObject {
         }
         DispatchQueue.global(qos: .userInitiated).async {
             let executed = ConversionService.batch(urls, format: plan.format, options: plan.options,
-                cancellation: cancellation, strip: plan.stripMetadata, directory: { _ in plan.directory },
+                cancellation: cancellation, strip: plan.stripMetadata, directory: plan.directory,
                 start: { range in
                 update { model in
                     guard !model.cancelRequested else { return }

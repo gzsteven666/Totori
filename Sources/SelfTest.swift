@@ -439,7 +439,7 @@ final class SelfTest {
             func batch(_ inputs: [URL], to folder: String = "out", afterPrepare: () -> Void = {}) -> (outputs: [URL], hits: Int) {
                 var prepared: DocumentPrefetch?
                 let results = ConversionService.batch(inputs, format: pdf, options: .none, cancellation: ConversionCancellation(),
-                    onPrepared: { prepared = $0; afterPrepare() }, directory: { _ in batchRoot.appendingPathComponent(folder) })
+                    onPrepared: { prepared = $0; afterPrepare() }, directory: batchRoot.appendingPathComponent(folder))
                 return (results.compactMap(\.output), prepared?.hits ?? 0)
             }
             let pair = Array(sources.prefix(2))
