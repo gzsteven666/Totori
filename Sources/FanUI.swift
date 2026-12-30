@@ -4,10 +4,9 @@ import SwiftUI
 
 struct FanView: View {
     @ObservedObject var model: FanModel
-    @AppStorage("totori.theme") private var themeRaw: String = FanTheme.forest.rawValue
+    @AppStorage("totori.theme") private var theme: FanTheme = .forest
     @Environment(\.colorScheme) private var colorScheme
 
-    private var theme: FanTheme { FanTheme(rawValue: themeRaw) ?? .forest }
     /// 冥滩主题：本次轮盘出现的时刻，手印按它推算逼近的进度
     @State private var printsStart = Date()
     /// 冥滩主题：当前花瓣被选中的时刻，涟漪从这一刻荡开
@@ -205,12 +204,12 @@ struct FanView: View {
     private var readingPill: some View {
         Text("读取文件…")
             .font(.system(size: Palette.TypeSize.caption, weight: .medium))
-            .foregroundStyle(theme.ink.opacity(0.7))
+            .foregroundStyle(theme.glass.ink.opacity(0.7))
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .background(
                 Capsule().fill(.ultraThinMaterial)
-                    .overlay(Capsule().fill(theme.tint.opacity(0.18)))
+                    .overlay(Capsule().fill(theme.glass.tint.opacity(0.18)))
                     .overlay(Capsule().strokeBorder(Color.white.opacity(0.7), lineWidth: 0.8))
             )
             .position(model.center)
@@ -249,10 +248,10 @@ struct FanView: View {
         VStack(spacing: 1) {
             Text(model.mode.keyHint)
                 .font(.system(size: 17, weight: .semibold, design: .rounded))
-                .foregroundStyle(theme.tint)
+                .foregroundStyle(theme.glass.tint)
             Text(model.highlighted == nil ? "松手取消" : model.mode.title)
                 .font(.system(size: Palette.TypeSize.micro, weight: .medium))
-                .foregroundStyle(model.highlighted == nil ? theme.tint.opacity(0.85) : .secondary)
+                .foregroundStyle(model.highlighted == nil ? theme.glass.tint.opacity(0.85) : .secondary)
             if model.fileCount > 1 {
                 Text("\(model.fileCount) 个")
                     .font(.system(size: Palette.TypeSize.micro))
@@ -265,18 +264,18 @@ struct FanView: View {
                 .fill(.ultraThinMaterial)
                 .opacity(0.85)
                 .overlay(
-                    Circle().fill(theme.tint.opacity(0.10))
+                    Circle().fill(theme.glass.tint.opacity(0.10))
                 )
                 .overlay(
                     Circle().strokeBorder(
                         LinearGradient(
-                            colors: [Color.white.opacity(0.75), theme.tint.opacity(0.30)],
+                            colors: [Color.white.opacity(0.75), theme.glass.tint.opacity(0.30)],
                             startPoint: .top, endPoint: .bottom
                         ),
                         lineWidth: 0.9
                     )
                 )
-                .shadow(color: theme.tint.opacity(0.20), radius: 10, y: 1)
+                .shadow(color: theme.glass.tint.opacity(0.20), radius: 10, y: 1)
         )
         .position(model.center)
     }
@@ -293,8 +292,8 @@ struct FanView: View {
                     TarPetal(seed: seed, hot: hot, bodyRatio: ratio)
                 } else {
                     GelSurface(shape: Capsule(),
-                               tint: hot ? Palette.brand : theme.glassBottom,
-                               edge: hot ? Palette.brandHover : theme.tint,
+                               tint: hot ? Palette.brand : theme.glass.bottom,
+                               edge: hot ? Palette.brandHover : theme.glass.tint,
                                seed: seed, density: hot ? 1.25 : 1)
                 }
             }

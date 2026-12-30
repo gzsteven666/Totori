@@ -4,7 +4,7 @@ import SwiftUI
 /// 一个主题在浅 / 深外观下各取一个十六进制色。
 typealias ThemeColor = (light: UInt32, dark: UInt32)
 
-/// 一套完整的界面色板。四个主题各一份，主窗口、浮窗、设置等界面都从这里取色，
+/// 一套完整的界面色板。每个主题各一份，主窗口、浮窗、设置等界面都从这里取色，
 /// 这样切换主题时强调色和底色整体一起变，不会出现花瓣是蓝、按钮仍是绿的割裂。
 struct ThemeColors {
     let canvas: ThemeColor
@@ -59,7 +59,7 @@ extension FanTheme {
                 glassTop: (0xDCEBFF, 0x2A4268), glassBottom: (0xA3C4F2, 0x192640))
         case .beach:
             // 冥滩：焦油黑底、骨白文字、低饱和的开罗尔金点缀。浅色外观也用同一套深色，App 会被切到深色外观
-            let colors = ThemeColors(
+            return ThemeColors(
                 canvas: (0x0D0E10, 0x0D0E10), surface: (0x15171A, 0x15171A),
                 surfaceSecondary: (0x1D2024, 0x1D2024),
                 textPrimary: (0xECE9E2, 0xECE9E2), textSecondary: (0xA19E96, 0xA19E96),
@@ -69,7 +69,6 @@ extension FanTheme {
                 brandSoft: (0x29251C, 0x29251C), focus: (0xD8BE8C, 0xD8BE8C),
                 onAccent: (0x111214, 0x111214),
                 glassTop: (0x2A2C30, 0x2A2C30), glassBottom: (0x101113, 0x101113))
-            return colors
         case .mint:
             return ThemeColors(
                 canvas: (0xEEF7F3, 0x12211C), surface: (0xF9FDFB, 0x1C3029),
@@ -95,17 +94,17 @@ enum Palette {
     // MARK: 动态颜色
 
     static func dynamic(light: UInt32, dark: UInt32) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
-            let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            return NSColor(hex: isDark ? dark : light)
-        })
+        dynamic { (light, dark) }
     }
 
-    /// 跟随主题的动态颜色：每次解析时按当前主题和外观取值。
     private static func themed(_ pick: @escaping (ThemeColors) -> ThemeColor) -> Color {
+        dynamic { pick(FanTheme.current.colors) }
+    }
+
+    private static func dynamic(_ resolve: @escaping () -> ThemeColor) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
             let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            let color = pick(FanTheme.current.colors)
+            let color = resolve()
             return NSColor(hex: isDark ? color.dark : color.light)
         })
     }
@@ -208,12 +207,11 @@ enum PawAssets {
 
 /// 主题小样：胶囊 + 图标 + 文字，设置预览与自检共用
 struct ThemeSwatch: View {
-    @AppStorage("totori.theme") private var themeRaw: String = FanTheme.forest.rawValue
-    private var theme: FanTheme { FanTheme(rawValue: themeRaw) ?? .forest }
+    @AppStorage("totori.theme") private var theme: FanTheme = .forest
 
     var body: some View {
         Capsule()
-            .fill(LinearGradient(colors: [theme.glassTop, theme.glassBottom],
+            .fill(LinearGradient(colors: [theme.glass.top, theme.glass.bottom],
                                  startPoint: .top, endPoint: .bottom))
             .overlay(Capsule().strokeBorder(Color.white.opacity(0.7), lineWidth: 0.8))
             .overlay(
@@ -223,7 +221,7 @@ struct ThemeSwatch: View {
                         .accessibilityHidden(true)
                     Text("示例").font(.system(size: Palette.TypeSize.micro, weight: .medium))
                 }
-                .foregroundStyle(theme.ink)
+                .foregroundStyle(theme.glass.ink)
             )
             .frame(width: 96, height: 30)
     }

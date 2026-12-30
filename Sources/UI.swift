@@ -16,8 +16,7 @@ struct ContentView: View {
     @State private var fileListFocusRequest = 0
     @State private var dragShortcutHint = KeyMap.conversionDragHint
     @AppStorage("totori.convertQuality") private var convertQuality = ""
-    @AppStorage("totori.theme") private var themeRaw: String = FanTheme.forest.rawValue
-    private var theme: FanTheme { FanTheme(rawValue: themeRaw) ?? .forest }
+    @AppStorage("totori.theme") private var theme: FanTheme = .forest
 
     private var defaultQualityTitle: String {
         CompressionPreset(rawValue: convertQuality)?.title ?? "标准"

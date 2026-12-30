@@ -21,40 +21,20 @@ enum FanTheme: String, CaseIterable, Identifiable {
         }
     }
 
-    var tint: Color {
+    /// 花瓣与主题预览共用玻璃渐变、选中色和墨色。森林绿、冥滩跟随全局色板。
+    var glass: (top: Color, bottom: Color, tint: Color, ink: Color) {
+        func rgb(_ r: Double, _ g: Double, _ b: Double) -> Color { Color(red: r, green: g, blue: b) }
         switch self {
-        case .forest, .beach: return Palette.brand
-        case .haze: return Color(red: 0.38, green: 0.74, blue: 0.95)
-        case .aqua: return Color(red: 0.24, green: 0.60, blue: 1.00)
-        case .mint: return Color(red: 0.16, green: 0.86, blue: 0.62)
-        }
-    }
-
-    /// 玻璃体渐变（品牌玻璃材质），与用于文字/选中的 tint 分开
-    var glassTop: Color {
-        switch self {
-        case .forest, .beach: return Palette.glassTop
-        case .haze: return Color(red: 0.85, green: 0.96, blue: 1.00)
-        case .aqua: return Color(red: 0.55, green: 0.86, blue: 1.00)
-        case .mint: return Color(red: 0.58, green: 0.98, blue: 0.72)
-        }
-    }
-
-    var glassBottom: Color {
-        switch self {
-        case .forest, .beach: return Palette.glassBottom
-        case .haze: return Color(red: 0.56, green: 0.80, blue: 0.88)
-        case .aqua, .mint: return tint
-        }
-    }
-
-    /// 浅色玻璃上用的文字色
-    var ink: Color {
-        switch self {
-        case .forest, .beach: return Palette.textPrimary
-        case .haze: return Color(red: 0.06, green: 0.26, blue: 0.40)
-        case .aqua: return Color(red: 0.05, green: 0.18, blue: 0.34)
-        case .mint: return Color(red: 0.04, green: 0.26, blue: 0.20)
+        case .forest, .beach:
+            return (Palette.glassTop, Palette.glassBottom, Palette.brand, Palette.textPrimary)
+        case .haze:
+            return (rgb(0.85, 0.96, 1), rgb(0.56, 0.80, 0.88), rgb(0.38, 0.74, 0.95), rgb(0.06, 0.26, 0.40))
+        case .aqua:
+            let tint = rgb(0.24, 0.60, 1)
+            return (rgb(0.55, 0.86, 1), tint, tint, rgb(0.05, 0.18, 0.34))
+        case .mint:
+            let tint = rgb(0.16, 0.86, 0.62)
+            return (rgb(0.58, 0.98, 0.72), tint, tint, rgb(0.04, 0.26, 0.20))
         }
     }
 

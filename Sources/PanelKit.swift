@@ -186,9 +186,8 @@ final class ProgressHUD {
 
 struct ProgressHUDView: View {
     @EnvironmentObject var center: ProgressCenter
-    @AppStorage("totori.theme") private var themeRaw: String = FanTheme.forest.rawValue
+    @AppStorage("totori.theme") private var theme: FanTheme = .forest
 
-    private var theme: FanTheme { FanTheme(rawValue: themeRaw) ?? .forest }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {

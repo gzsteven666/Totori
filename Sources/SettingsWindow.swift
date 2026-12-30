@@ -11,7 +11,7 @@ enum SettingsWindow {
 }
 
 struct SettingsView: View {
-    @AppStorage("totori.theme") private var themeRaw: String = FanTheme.forest.rawValue
+    @AppStorage("totori.theme") private var theme: FanTheme = .forest
     @AppStorage("totori.compressPreset") private var compressPreset: String = CompressionPreset.balanced.rawValue
     @AppStorage("totori.convertQuality") private var convertQuality: String = ""
 
@@ -20,7 +20,6 @@ struct SettingsView: View {
     @State private var category: SettingsCategory = .operation
     @State private var showsModifierHelp = false
 
-    private var theme: FanTheme { FanTheme(rawValue: themeRaw) ?? .forest }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -180,9 +179,9 @@ struct SettingsView: View {
 
     private var appearanceSection: some View {
         section("外观") {
-            Picker("", selection: $themeRaw) {
+            Picker("", selection: $theme) {
                 ForEach(FanTheme.allCases) { item in
-                    Text(item.title).tag(item.rawValue)
+                    Text(item.title).tag(item)
                 }
             }
             .pickerStyle(.segmented)
