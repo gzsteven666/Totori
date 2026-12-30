@@ -34,21 +34,9 @@ struct FileRowThumbnail: View {
         .task(id: requestID) {
             image = nil
             guard supportsPreview else { return }
-            let store = ShelfThumbnailStore.shared
-            let stamp = FileMetadataKey(url)
-            // 浮窗正在生成同一缩略图时等待共用缓存，不重复解码。
-            for _ in 0..<60 {
-                guard !Task.isCancelled else { return }
-                // 缓存与浮窗共用尺寸，避免先打开主列表后让浮窗命中较小的图片。
-                if let result = await store.load(url, maxPixel: 220) {
-                    guard !Task.isCancelled, result.stamp == stamp,
-                          FileMetadataKey(url) == stamp else { return }
-                    image = result.image
-                    return
-                }
-                do { try await Task.sleep(nanoseconds: 100_000_000) }
-                catch { return }
-            }
+            guard let result = await ShelfThumbnailStore.shared.load(url),
+                  !Task.isCancelled, result.stamp == FileMetadataKey(url) else { return }
+            image = result.image
         }
     }
 }

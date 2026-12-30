@@ -3,7 +3,7 @@ import AVFoundation
 import ImageIO
 import UniformTypeIdentifiers
 
-/// 浮窗缩略图：后台生成、内存有界、按「路径 + mtime + size」校验，
+/// 浮窗缩略图：后台生成、内存有界、按文件版本校验，
 /// 绘制阶段只读缓存，不解码、不跑 ffprobe、不写磁盘。
 private actor RenderGate {
     private let limit: Int
@@ -27,88 +27,26 @@ private actor RenderGate {
     }
 }
 
-final class ShelfThumbnailStore: @unchecked Sendable {
+struct ShelfThumbnailStore: Sendable {
     static let shared = ShelfThumbnailStore()
-
-    private typealias Key = FileMetadataKey
-
-    private let limit = 96
+    private let cache = FilePreviewCache<CGImage>(limit: 96)
     private let gate = RenderGate(limit: 3)
-    private let lock = NSLock()
-    private var cache: [Key: CGImage] = [:]
-    private var order: [Key] = []
-    private var inFlight: Set<Key> = []
 
-    func cached(_ url: URL) -> CGImage? {
-        let key = Key(url)
-        lock.lock()
-        defer { lock.unlock() }
-        return cache[key]
-    }
-
-    private enum Start {
-        case hit(CGImage)
-        case busy
-        case missed
-    }
-
-    /// 返回生成时的签名；调用方必须与当前签名比对后再采用。
-    func load(_ url: URL, maxPixel: CGFloat) async -> (stamp: FileMetadataKey, image: CGImage?)? {
-        guard !Task.isCancelled else { return nil }
-        let key = Key(url)
-        switch begin(key) {
-        case .hit(let image):
-            return (key, image)
-        case .busy:
-            return nil
-        case .missed:
-            break
-        }
-
-        await gate.acquire()
-        guard !Task.isCancelled else {
+    /// 浮窗和主列表使用同一尺寸，采用结果前由调用者核对文件版本。
+    func load(_ url: URL) async -> (stamp: FileMetadataKey, image: CGImage?)? {
+        let key = FileMetadataKey(url)
+        let image = await cache.load(key) {
+            await gate.acquire()
+            let value = await Self.render(url, maxPixel: 220)
             await gate.release()
-            finish(key, image: nil)
-            return nil
+            return value
         }
-        let rendered = await Self.render(url, maxPixel: maxPixel)
-        await gate.release()
-        let usable = Task.isCancelled ? nil : rendered
-        finish(key, image: usable)
-        return Task.isCancelled ? nil : (key, usable)
+        return Task.isCancelled ? nil : (key, image)
     }
 
-    private func begin(_ key: Key) -> Start {
-        lock.lock()
-        defer { lock.unlock() }
-        if let hit = cache[key] {
-            touch(key)
-            return .hit(hit)
-        }
-        if inFlight.contains(key) { return .busy }
-        inFlight.insert(key)
-        return .missed
-    }
-
-    private func finish(_ key: Key, image: CGImage?) {
-        lock.lock()
-        defer { lock.unlock() }
-        inFlight.remove(key)
-        guard let image else { return }
-        cache[key] = image
-        order.append(key)
-        while cache.count > limit, let oldest = order.first {
-            order.removeFirst()
-            cache[oldest] = nil
-        }
-    }
-
-    private func touch(_ key: Key) {
-        if let index = order.firstIndex(of: key) { order.remove(at: index) }
-        order.append(key)
-    }
-
-    // MARK: 生成
+    #if TOTORI_CHECKS
+    func cached(_ url: URL) async -> Bool { await cache.contains(FileMetadataKey(url)) }
+    #endif
 
     private static func render(_ url: URL, maxPixel: CGFloat) async -> CGImage? {
         guard !Task.isCancelled else { return nil }

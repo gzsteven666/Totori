@@ -131,7 +131,7 @@ final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLP
         loadThumbnails(for: wanted.compactMap { files.indices.contains($0) ? files[$0] : nil })
     }
 
-    /// 后台生成缩略图；迟到结果按 mtime+size 校验，过期就丢弃并补排新的
+    /// 后台生成缩略图；迟到结果按文件版本校验，过期就丢弃并补排新的
     func loadThumbnails(for urls: [URL], force: Bool = false) {
         for url in urls {
             let key = url.path
@@ -144,7 +144,7 @@ final class ShelfCanvas: NSView, NSDraggingSource, QLPreviewPanelDataSource, QLP
             if !force, thumbnails[key] != nil { continue }
             thumbnailLoading.insert(key)
             Task { @MainActor [weak self] in
-                let result = await ShelfThumbnailStore.shared.load(url, maxPixel: 220)
+                let result = await ShelfThumbnailStore.shared.load(url)
                 guard let self else { return }
                 self.thumbnailLoading.remove(key)
                 guard let result, self.files.contains(url), self.wantedThumbnailPaths.contains(key) else { return }

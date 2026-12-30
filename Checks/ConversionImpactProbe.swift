@@ -89,10 +89,31 @@ enum ConversionImpactProbe {
             try await Task.sleep(nanoseconds: 100_000_000)
             expect(model.impactSources.isEmpty, "关闭花瓣后不接受迟到简介")
             expect(model.hint(for: .moreFormats(.image)) == "松手后选择其他格式", "更多花瓣保留松手语义")
-            let thumbnail = await ShelfThumbnailStore.shared.load(opaque, maxPixel: 220)
+            let thumbnail = await ShelfThumbnailStore.shared.load(opaque)
             expect(thumbnail?.image != nil && thumbnail!.image!.width == 220, "主列表复用浮窗缩略图尺寸，避免缓存变糊")
-            let videoThumbnail = await ShelfThumbnailStore.shared.load(videoURL, maxPixel: 220)
+            let videoThumbnail = await ShelfThumbnailStore.shared.load(videoURL)
             expect(videoThumbnail?.image != nil, "实际视频生成首帧封面")
+
+            let shared = ShelfThumbnailStore()
+            let readers = (0..<12).map { _ in Task { await shared.load(videoURL) } }
+            var frames: [CGImage] = []
+            for reader in readers {
+                if let frame = await reader.value?.image { frames.append(frame) }
+            }
+            expect(frames.count == readers.count && frames.allSatisfy { $0 === frames.first },
+                   "主窗与浮窗同时请求视频时，每个调用者都收到同一张封面")
+
+            for count in [2, 5, 12] {
+                let store = ShelfThumbnailStore()
+                let requests = (0..<count).map { _ in Task { await store.load(videoURL) } }
+                await Task.yield()
+                for (i, request) in requests.enumerated() where i.isMultiple(of: 2) { request.cancel() }
+                var received = 0
+                for (i, request) in requests.enumerated() {
+                    if await request.value?.image != nil && !i.isMultiple(of: 2) { received += 1 }
+                }
+                expect(received == count / 2, "部分取消不影响同一文件的其他请求（\(count)）")
+            }
 
             let cancelStore = ShelfThumbnailStore()
             let queuedURLs = try (0..<24).map { index -> URL in
@@ -100,13 +121,15 @@ enum ConversionImpactProbe {
                 try fm.copyItem(at: videoURL, to: url)
                 return url
             }
-            let pending = queuedURLs.map { url in Task { await cancelStore.load(url, maxPixel: 220) } }
+            let pending = queuedURLs.map { url in Task { await cancelStore.load(url) } }
             await Task.yield()
             pending.forEach { $0.cancel() }
             for task in pending { _ = await task.value }
-            expect(queuedURLs.filter { cancelStore.cached($0) != nil }.count < queuedURLs.count,
+            var cached = 0
+            for url in queuedURLs where await cancelStore.cached(url) { cached += 1 }
+            expect(cached < queuedURLs.count,
                    "取消一批排队视频封面后不继续解码并缓存全部过期任务")
-            let fresh = await cancelStore.load(queuedURLs.last!, maxPixel: 220)
+            let fresh = await cancelStore.load(queuedURLs.last!)
             expect(fresh?.image != nil, "取消后清理占位和生成名额，新封面仍可加载")
 
             let single = AppModel(); single.add(urls: [alpha])

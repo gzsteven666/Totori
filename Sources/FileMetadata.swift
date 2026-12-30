@@ -83,59 +83,62 @@ struct FileMetadataKey: Hashable, Sendable {
     }
 }
 
-private actor FileMetadataCache {
-    static let shared = FileMetadataCache()
-    private var entries: [String: (key: FileMetadataKey, value: FileMetadataSnapshot)] = [:]
-    private var order: [String] = []
+/// 同一版本的并发请求共用一次读取。最后一个等待者离开才取消底层任务。
+actor FilePreviewCache<Value: Sendable> {
+    private let limit: Int
+    private var cache: [FileMetadataKey: Value] = [:]
+    private var order: [FileMetadataKey] = []
+    private var pending: [FileMetadataKey: (task: Task<Value?, Never>, readers: Set<UUID>)] = [:]
 
-    func lookup(_ key: FileMetadataKey) -> FileMetadataSnapshot? {
-        guard let entry = entries[key.path], entry.key == key else { return nil }
-        return entry.value
+    init(limit: Int) { self.limit = limit }
+
+    func load(_ key: FileMetadataKey, read: @escaping @Sendable () async -> Value?) async -> Value? {
+        guard !Task.isCancelled else { return nil }
+        if let hit = cache[key] {
+            order.removeAll { $0 == key }
+            order.append(key)
+            return hit
+        }
+        let reader = UUID()
+        let task = pending[key]?.task ?? Task.detached(priority: .utility, operation: read)
+        pending[key, default: (task, [])].readers.insert(reader)
+        let value = await withTaskCancellationHandler(operation: { await task.value }, onCancel: {
+            Task { await self.cancel(reader, key) }
+        })
+        guard !Task.isCancelled else { return nil }
+        if pending[key]?.task == task {
+            pending[key] = nil
+            if let value, key.isReadable, key == FileMetadataKey(URL(fileURLWithPath: key.path)) {
+                cache[key] = value
+                order.append(key)
+                if order.count > limit { cache[order.removeFirst()] = nil }
+            }
+        }
+        return value
     }
 
-    func insert(_ value: FileMetadataSnapshot, key: FileMetadataKey) {
-        entries[key.path] = (key, value)
-        order.removeAll { $0 == key.path }
-        order.append(key.path)
-        while order.count > 128 { entries.removeValue(forKey: order.removeFirst()) }
+    private func cancel(_ reader: UUID, _ key: FileMetadataKey) {
+        guard pending[key]?.readers.remove(reader) != nil, pending[key]?.readers.isEmpty == true else { return }
+        pending.removeValue(forKey: key)?.task.cancel()
     }
 
-    func invalidate(_ url: URL) {
-        let path = url.standardizedFileURL.path
-        entries.removeValue(forKey: path)
-        order.removeAll { $0 == path }
-    }
+    #if TOTORI_CHECKS
+    func contains(_ key: FileMetadataKey) -> Bool { cache[key] != nil }
+    #endif
 }
 
 enum FileMetadataReader {
     private static let audioExtensions = FormatCatalog.audioExts.union(["alac"])
 
-    /// 文件属性、ImageIO/PDF 与 ffprobe 都在后台任务中执行，调用方可直接从主线程 await。
-    /// 每次读取先检查大小与修改时间，文件原地覆盖后不会命中旧缓存。
+    private static let cache = FilePreviewCache<FileMetadataSnapshot>(limit: 128)
+
     static func read(_ url: URL) async -> FileMetadataSnapshot {
         let source = url.standardizedFileURL
-        let job = Task.detached(priority: .utility) { () -> FileMetadataSnapshot in
-            let initialKey = FileMetadataKey(source)
-            if !Task.isCancelled, let cached = await FileMetadataCache.shared.lookup(initialKey) {
-                return cached
-            }
-            var key = initialKey
-            var value = await inspect(source, key: key)
-            let after = FileMetadataKey(source)
-            if after != key, !Task.isCancelled {
-                key = after
-                value = await inspect(source, key: key)
-            }
-            if !Task.isCancelled, key == FileMetadataKey(source), key.isReadable {
-                await FileMetadataCache.shared.insert(value, key: key)
-            }
-            return value
+        let key = FileMetadataKey(source)
+        if let value = await cache.load(key, read: { await inspect(source, key: key) }) {
+            if Task.isCancelled || key == FileMetadataKey(source) { return value }
         }
-        return await withTaskCancellationHandler(operation: { await job.value }, onCancel: { job.cancel() })
-    }
-
-    static func invalidate(_ url: URL) async {
-        await FileMetadataCache.shared.invalidate(url)
+        return await inspect(source, key: FileMetadataKey(source))
     }
 
     private static func inspect(_ url: URL, key: FileMetadataKey) async -> FileMetadataSnapshot {
