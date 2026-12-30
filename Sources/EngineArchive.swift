@@ -6,12 +6,12 @@ extension Engine {
 
     /// 去掉压缩扩展名后的名字：x.tar.gz、x.tgz、x.zip → x；notes.txt.gz → notes.txt
     static func archiveBaseName(_ source: URL) -> String {
-        var name = source.lastPathComponent
-        for suffix in [".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".tbz2", ".txz"] where name.lowercased().hasSuffix(suffix) {
-            return String(name.dropLast(suffix.count))
-        }
-        name = source.deletingPathExtension().lastPathComponent
-        return name.isEmpty ? source.lastPathComponent : name
+        let name = source.lastPathComponent
+        let compound = [".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".tbz2", ".txz"]
+        let base = compound.first { name.lowercased().hasSuffix($0) }.map { String(name.dropLast($0.count)) }
+            ?? source.deletingPathExtension().lastPathComponent
+        // .tar.gz、..tgz、...tar.xz 等不能解到暂存目录本身或其上级。
+        return ["", ".", ".."].contains(base) ? "解压内容" : base
     }
 
     /// 解压（`extract`）或解开后重新打包（`repack` → ZIP，`tgz` → tar.gz）。

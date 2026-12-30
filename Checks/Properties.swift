@@ -542,14 +542,33 @@ enum Properties {
                 """)
             precondition(info.width == 1920 && info.rotation == Double(rotation) && info.streamDuration == 22.5)
         }
-        for base in ["中文 名","a.b","é"] {
-            let url = root.appendingPathComponent(base + ".txt")
-            for n in 1...8 {
-                let target = Engine.destinationURL(for: url, ext: "png", in: root)
-                let name = n == 1 ? base : "\(base) \(n)"
-                precondition(target.lastPathComponent == name + ".png")
-                precondition(OutputNaming.path(for: url, suffix: "", ext: "png") == target)
-                try Data([UInt8(n)]).write(to: target, options: .withoutOverwriting)
+        for stem in ["", ".", ".."] {
+            for suffix in [".tar.gz", ".tgz", ".tar.xz"] {
+                let source = root.appendingPathComponent(stem + suffix)
+                guard !["", ".", ".."].contains(Engine.archiveBaseName(source)) else {
+                    throw ConversionError.failed("归档的输出名指向工作目录或上级目录 \(source.lastPathComponent)")
+                }
+            }
+        }
+        // 同一目录里的目录名、没有扩展名的文件、多点文件名及中间空号。
+        for (name, stem, suffix, folder) in [
+            ("中文 名.png","中文 名",".png",false), ("a.b.png","a.b",".png",false),
+            ("é.png","é",".png",false), ("plans.tar.gz","plans.tar",".gz",false),
+            ("pages.v2","pages.v2","",true), ("notes","notes","",false)
+        ] {
+            let preferred = root.appendingPathComponent(name, isDirectory: folder)
+            for n in [1,2,3,4,5,6,7,8,4] {
+                let expected = (n == 1 ? stem : "\(stem) \(n)") + suffix
+                let file = root.appendingPathComponent("pending", isDirectory: folder)
+                if folder { try fm.createDirectory(at: file, withIntermediateDirectories: false) }
+                else { try Data([UInt8(n)]).write(to: file, options: .withoutOverwriting) }
+                if !suffix.isEmpty {
+                    let tool = OutputNaming.path(for: preferred, suffix: "")
+                    precondition(tool.lastPathComponent == expected)
+                }
+                let target = try Engine.publish(file, as: preferred)
+                precondition(target.lastPathComponent == expected, "\(target.lastPathComponent) ≠ \(expected)")
+                if n == 8 { try fm.removeItem(at: root.appendingPathComponent(stem + " 4" + suffix)) }
             }
         }
         for length in [0,1,4095,65535,65536,131073] {
