@@ -1,13 +1,19 @@
 import Foundation
 import ImageIO
 
-/// 主窗口与滚轮共用的转换出口。
+/// 主窗口、滚轮和压缩任务共用的值快照。重试复用计划，取消令牌只属于一次执行。
 ///
 /// 按引擎分三条串行队列：图片/压缩包、音视频（ffmpeg）、文档（LibreOffice）。
 /// 同类批次排队，批内只对独立的单帧图片和纯音频开放有限并发。
 /// 不同类任务互不等待，一个长视频不会再卡住后面的图片转换（见基准）。
 /// 同名避让不再靠整体串行保证，而是在 `Engine.convert` 发布输出时原子占用文件名。
-enum ConversionService {
+struct ConversionPlan: Sendable {
+    let format: OutputFormat
+    var options: CompressionOptions = .none
+    var directory: URL?
+    var stripMetadata = false
+    var compress = false
+
     private static let imageQueue = DispatchQueue(label: "totori.conversion-service.image", qos: .userInitiated)
     private static let mediaQueue = DispatchQueue(label: "totori.conversion-service.media", qos: .userInitiated)
     /// 文档队列也用于整批文档的预转换，保证同一时刻只有一个 LibreOffice 在工作。
@@ -21,23 +27,17 @@ enum ConversionService {
         }
     }
 
-    static func convert(source: URL, format: OutputFormat, to directory: URL,
-                        stripMetadata: Bool = false,
-                        options: CompressionOptions = .none,
-                        cancellation: ConversionCancellation? = nil,
-                        progress: @escaping (Double) -> Void) throws -> URL {
+    func convert(_ source: URL) throws -> URL {
+        let cancellation = ConversionCancellation.current
         try cancellation?.check()
-        return try queue(for: source).sync {
-            // 等待队列时也可能已取消，不能在取得执行权后继续写出。
-            try cancellation?.check()
-            return try Engine.convert(source: source, format: format, to: directory,
-                               stripMetadata: stripMetadata, options: options,
-                               cancellation: cancellation, progress: progress)
+        return try Self.queue(for: source).sync {
+            try Engine.convert(source: source, format: format, to: directory ?? source.deletingLastPathComponent(),
+                               stripMetadata: stripMetadata, options: options, cancellation: cancellation) { _ in }
         }
     }
 
     /// 单帧图片和独立音频按小组并行。同名、超大图片、视频和动画串行处理。
-    static func groupWidth(_ urls: ArraySlice<URL>, format: OutputFormat, cancellation: ConversionCancellation) -> Int {
+    func groupWidth(_ urls: ArraySlice<URL>, cancellation: ConversionCancellation) -> Int {
         let audio = format.kind == .media && FormatCatalog.audioOutputExts.contains(format.ext)
         guard urls.count > 1, audio || (format.kind == .image &&
                 ["jpg","png","tiff","bmp","heic","webp"].contains(format.ext)) else { return 1 }
@@ -67,30 +67,14 @@ enum ConversionService {
         return min(limit, urls.count)
     }
 
-    /// 图片和 PDF 页面共用同一套同步分组执行机制，调用方限定组宽。
-    static func orderedMap<T>(_ count: Int, _ work: (Int) -> T) -> [T] {
-        if count == 1 { return [work(0)] }
-        let lock = NSLock()
-        var slots = Array<T?>(repeating: nil, count: count)
-        DispatchQueue.concurrentPerform(iterations: count) { i in
-            let result = work(i)
-            lock.lock()
-            slots[i] = result
-            lock.unlock()
-        }
-        return slots.map { $0! }
-    }
-
     /// 调用者在后台队列执行。单组内并行编码，组间按顺序回报，取消后保留已发布的文件。
     @discardableResult
-    static func batch(_ urls: [URL], format: OutputFormat, options: CompressionOptions,
-                      cancellation: ConversionCancellation, strip: Bool = false, compress: Bool = false,
-                      onPrepared: (DocumentPrefetch?) -> Void = { _ in },
-                      directory: URL? = nil,
-                      start: (Range<Int>) -> Void = { _ in },
-                      progress: @escaping (Int, Double, Double) -> Void = { _,_,_ in },
-                      finish: (Int, [ConversionResult]) -> Void = { _,_ in }) -> [ConversionResult] {
-        let documents = format.kind == .document && !compress ? queue.sync {
+    func batch(_ urls: [URL], cancellation: ConversionCancellation = ConversionCancellation(),
+               onPrepared: (DocumentPrefetch?) -> Void = { _ in },
+               start: (Range<Int>) -> Void = { _ in },
+               progress: @escaping (Int, Double, Double) -> Void = { _,_,_ in },
+               finish: (Int, [ConversionResult]) -> Void = { _,_ in }) -> [ConversionResult] {
+        let documents = format.kind == .document && !compress ? Self.queue.sync {
             DocumentPrefetch(sources: urls, format: format, options: options, cancellation: cancellation)
         } : nil
         // 首个输出目录中的批量图片共用隔离区。同批不同目录仍就地写入，避免跨卷发布。
@@ -101,6 +85,7 @@ enum ConversionService {
         defer { withExtendedLifetime((documents, images)) {} }
         onPrepared(documents)
         var results: [ConversionResult] = []
+        results.reserveCapacity(urls.count)
         while results.count < urls.count {
             let base = results.count
             if cancellation.isCancelled {
@@ -109,12 +94,12 @@ enum ConversionService {
                 results += skipped
                 break
             }
-            let width = groupWidth(urls[base...], format: format, cancellation: cancellation)
+            let width = groupWidth(urls[base...], cancellation: cancellation)
             let range = base..<(base + width)
             start(range)
             let lock = NSLock()
             var fractions = Array(repeating: 0.0, count: range.count)
-            let completed = queue(for: urls[base]).sync {
+            let completed = Self.queue(for: urls[base]).sync {
                 orderedMap(width) { offset in
                     let index = base + offset
                     let url = urls[index]
@@ -125,7 +110,7 @@ enum ConversionService {
                         let before = byteCount(url)
                         if compress && before == nil { throw ConversionError.failed("读不到文件大小：\(url.lastPathComponent)") }
                         let output = try Engine.convert(source: url, format: format,
-                            to: directory ?? url.deletingLastPathComponent(), stripMetadata: strip,
+                            to: directory ?? url.deletingLastPathComponent(), stripMetadata: stripMetadata,
                             options: options, cancellation: cancellation, images: images, preparedDocument: documents?.take(url)) { value in
                             lock.lock()
                             defer { lock.unlock() }
@@ -151,8 +136,22 @@ enum ConversionService {
         return results
     }
 
-    private static func byteCount(_ url: URL) -> Int64? {
+    private func byteCount(_ url: URL) -> Int64? {
         let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
         return (attributes?[.size] as? NSNumber)?.int64Value
     }
+}
+
+/// 独立文件和 PDF 页面共用同一套同步分组执行机制，调用方限定组宽。
+func orderedMap<T>(_ count: Int, _ work: (Int) -> T) -> [T] {
+    if count == 1 { return [work(0)] }
+    let lock = NSLock()
+    var slots = Array<T?>(repeating: nil, count: count)
+    DispatchQueue.concurrentPerform(iterations: count) { i in
+        let result = work(i)
+        lock.lock()
+        slots[i] = result
+        lock.unlock()
+    }
+    return slots.map { $0! }
 }

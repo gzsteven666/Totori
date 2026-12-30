@@ -43,20 +43,15 @@ enum ConversionRunner {
     private static let queue = DispatchQueue(label: "totori.convert", qos: .userInitiated)
 
     /// 滚轮/压缩任务与主窗口使用相同取消令牌和结果对比入口；失败可沿用原设置重试。
-    static func run(urls: [URL], format: OutputFormat,
-                    options: CompressionOptions? = nil,
-                    isCompression: Bool = false) {
-        let optionsSnapshot = options ?? CompressionOptions.fromDefaults()
+    static func run(urls: [URL], plan: ConversionPlan) {
         let cancellation = ConversionCancellation()
-        DiagLog.write("convert 入队 \(urls.count) 个 → \(format.name)")
+        DiagLog.write("convert 入队 \(urls.count) 个 → \(plan.format.name)")
         queue.async {
             DispatchQueue.main.async {
-                ProgressCenter.shared.begin(title: "正在转换 → \(format.name)", files: urls.count,
+                ProgressCenter.shared.begin(title: "正在转换 → \(plan.format.name)", files: urls.count,
                                             onCancel: { cancellation.cancel() })
             }
-            let historyItems = ConversionService.batch(urls, format: format, options: optionsSnapshot,
-                                                       cancellation: cancellation, compress: isCompression,
-                                                       start: { range in
+            let historyItems = plan.batch(urls, cancellation: cancellation, start: { range in
                 DispatchQueue.main.async { ProgressCenter.shared.nextGroup(range) }
             }, progress: { _, _, value in
                 DispatchQueue.main.async {
@@ -67,20 +62,20 @@ enum ConversionRunner {
             let cancelledCount = ConversionCounts(historyItems).cancelled
             var notes: [String] = []
             var savedBytes: Int64 = 0
-            for item in historyItems where isCompression {
+            for item in historyItems where plan.compress {
                 guard let summary = item.outputSummary else { continue }
                 if item.outcome == .keptOriginal {
                     notes.append("\(item.source.lastPathComponent)：本次编码没有减小体积，保留原文件（\(summary.sourceBytes) → \(summary.outputBytes) 字节）。")
                 } else { savedBytes += summary.sourceBytes - summary.outputBytes }
             }
-            if isCompression, savedBytes > 0 {
+            if plan.compress, savedBytes > 0 {
                 notes.insert("实际节省 \(ByteCountFormatter.string(fromByteCount: savedBytes, countStyle: .file))（\(savedBytes) 字节）", at: 0)
             }
             if cancelledCount > 0 { notes.append("已取消 \(cancelledCount) 个未完成文件，已生成的结果保留。") }
             notes += failed.map { "\($0.source.lastPathComponent)：\($0.reason)" }
             let retryURLs = failed.map(\.source)
-            let record = RecentTaskRecord(title: "\(isCompression ? "压缩为" : "转换为") \(format.name)",
-                                          origin: isCompression ? .compression : .petals, items: historyItems,
+            let record = RecentTaskRecord(title: "\(plan.compress ? "压缩为" : "转换为") \(plan.format.name)",
+                                          origin: plan.compress ? .compression : .petals, items: historyItems,
                                           detail: notes.isEmpty ? nil : notes.joined(separator: "\n"))
             let wasCancelled = cancellation.isCancelled
             DispatchQueue.main.async {
@@ -89,7 +84,7 @@ enum ConversionRunner {
                 ProgressCenter.shared.finish(message: title)
                 RecentTasksStore.shared.record(record)
                 let retry: (() -> Void)? = retryURLs.isEmpty ? nil : {
-                    run(urls: retryURLs, format: format, options: optionsSnapshot, isCompression: isCompression)
+                    run(urls: retryURLs, plan: plan)
                 }
                 CompletionPanel.shared.present(message: title, outputs: completed, detail: record.detail,
                                                comparisons: record.comparisons, retry: retry,
@@ -218,22 +213,15 @@ enum ToolRunner {
             return [try sips(url, ["-Z", "\(target)"], suffix: "-小图")]
         case .rotateRight:
             return [try sips(url, ["-r", "90"], suffix: "-旋转")]
-        case .stripMetadata:
-            guard let format = FormatCatalog.images.first(where: {
-                $0.ext == url.pathExtension.lowercased()
-            }) ?? FormatCatalog.images.first(where: { $0.ext == "png" }) else {
-                throw ConversionError.unsupported("不支持的图片格式")
+        case .stripMetadata, .toPDF:
+            let strip = tool == .stripMetadata
+            let ext = strip ? url.pathExtension.lowercased() : "pdf"
+            let fallback = strip ? "png" : "pdf"
+            guard let format = FormatCatalog.all.first(where: { $0.ext == ext && (!strip || $0.kind == .image) })
+                    ?? FormatCatalog.all.first(where: { $0.ext == fallback }) else {
+                throw ConversionError.unsupported(strip ? "不支持的图片格式" : "没有 PDF 目标")
             }
-            return [try ConversionService.convert(source: url, format: format,
-                                                   to: url.deletingLastPathComponent(),
-                                                   stripMetadata: true) { _ in }]
-
-        case .toPDF:
-            guard let format = FormatCatalog.all.first(where: { $0.ext == "pdf" }) else {
-                throw ConversionError.unsupported("没有 PDF 目标")
-            }
-            return [try ConversionService.convert(source: url, format: format,
-                                                   to: url.deletingLastPathComponent()) { _ in }]
+            return [try ConversionPlan(format: format, stripMetadata: strip).convert(url)]
         case .zipArchive:
             return [try Engine.export(url, suffix: "", ext: "zip") { dest in
                 try Engine.convertArchive(source: url, destination: dest) { _ in }

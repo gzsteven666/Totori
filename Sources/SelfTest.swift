@@ -438,8 +438,8 @@ final class SelfTest {
             }
             func batch(_ inputs: [URL], to folder: String = "out", afterPrepare: () -> Void = {}) -> (outputs: [URL], hits: Int) {
                 var prepared: DocumentPrefetch?
-                let results = ConversionService.batch(inputs, format: pdf, options: .none, cancellation: ConversionCancellation(),
-                    onPrepared: { prepared = $0; afterPrepare() }, directory: batchRoot.appendingPathComponent(folder))
+                let plan = ConversionPlan(format: pdf, directory: batchRoot.appendingPathComponent(folder))
+                let results = plan.batch(inputs, onPrepared: { prepared = $0; afterPrepare() })
                 return (results.compactMap(\.output), prepared?.hits ?? 0)
             }
             let pair = Array(sources.prefix(2))
@@ -486,9 +486,9 @@ final class SelfTest {
         check("跨队列并发同名输出") {
             let dir = try directory("race")
             let pdf = try format(.document, "pdf")
-            let results = ConversionService.orderedMap(8) { index in
+            let results = orderedMap(8) { index in
                 let source = index.isMultiple(of: 2) ? png : txt
-                return Result { try ConversionService.convert(source: source, format: pdf, to: dir) { _ in } }
+                return Result { try ConversionPlan(format: pdf, directory: dir).convert(source) }
             }
             let outputs = try results.map { try $0.get() }
             let distinct = Set(outputs.map(\.lastPathComponent)).count

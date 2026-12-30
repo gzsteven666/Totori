@@ -376,7 +376,7 @@ final class FanController {
         }
         switch item {
         case .format(let format):
-            ConversionRunner.run(urls: urls, format: format)
+            ConversionRunner.run(urls: urls, plan: .init(format: format, options: .fromDefaults()))
 
         case .tool(let tool):
             ToolRunner.run(urls: urls, tool: tool)

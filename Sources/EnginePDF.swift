@@ -66,7 +66,7 @@ extension Engine {
             // 最多三页；遇到大页面立即提交，避免同时保留多张海报。
             if number < count && batch.count < 3 && image.bytesPerRow * image.height <= 16 * 1024 * 1024 { continue }
             let jobs = batch
-            let results = ConversionService.orderedMap(jobs.count) { i in
+            let results = orderedMap(jobs.count) { i in
                 Result {
                     try token?.check()
                     try writeBitmap(jobs[i].0, to: jobs[i].1, jpegQuality: 0.9)

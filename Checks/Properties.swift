@@ -362,6 +362,7 @@ enum Properties {
 
     static func batches(_ root: URL, ext: String) throws {
         let format = FormatCatalog.images.first { $0.ext == ext }!
+        let plan = ConversionPlan(format: format)
         let fm = FileManager.default
         let root = root.appendingPathComponent(ext)
         try fm.createDirectory(at: root, withIntermediateDirectories: false)
@@ -376,7 +377,7 @@ enum Properties {
             inputs.append(url)
         }
         if ext == "webp" {
-            let width = ConversionService.groupWidth(inputs[...], format: format, cancellation: ConversionCancellation())
+            let width = plan.groupWidth(inputs[...], cancellation: ConversionCancellation())
             if ProcessInfo.processInfo.activeProcessorCount >= 4 && width < 2 {
                 throw ConversionError.failed("小图未能分组输出 WebP")
             }
@@ -392,7 +393,7 @@ enum Properties {
             let urls = Array(inputs.prefix(n))
             var cursor = 0
             var previous = 0.0
-            let results = ConversionService.batch(urls, format: format, options: .none, cancellation: token,
+            let results = plan.batch(urls, cancellation: token,
                 start: { range in
                     precondition(range.lowerBound == cursor && (1...8).contains(range.count))
                     cursor = range.upperBound
@@ -410,22 +411,20 @@ enum Properties {
             }
         }
         let token = ConversionCancellation()
-        let stopped = ConversionService.batch(inputs, format: format, options: .none, cancellation: token,
-                                               finish: { _,_ in token.cancel() })
+        let stopped = plan.batch(inputs, cancellation: token, finish: { _,_ in token.cancel() })
         let done = stopped.prefix(while: \.ok).count
         precondition((1...8).contains(done) && stopped.count == inputs.count && stopped.dropFirst(done).allSatisfy { $0.outcome == .cancelled })
         let cancel = ConversionCancellation()
         let interruptedDir = root.appendingPathComponent("组内取消")
         try fm.createDirectory(at: interruptedDir, withIntermediateDirectories: false)
-        let interrupted = ConversionService.batch(inputs, format: format, options: .none, cancellation: cancel,
-            directory: interruptedDir, progress: { _, value, _ in
+        let interruptible = ConversionPlan(format: format, directory: interruptedDir)
+        let interrupted = interruptible.batch(inputs, cancellation: cancel, progress: { _, value, _ in
                 if value == 1 { cancel.cancel() }
             })
         let leftover = try fm.contentsOfDirectory(atPath: interruptedDir.path)
         guard leftover.isEmpty else { throw ConversionError.failed("取消后残留文件 \(leftover)") }
         precondition(interrupted.count == inputs.count && interrupted.allSatisfy { $0.outcome == .cancelled && $0.output == nil })
-        let compressed = ConversionService.batch(inputs, format: format, options: .make(.balanced),
-                                                  cancellation: ConversionCancellation(), compress: true)
+        let compressed = ConversionPlan(format: format, options: .make(.balanced), compress: true).batch(inputs)
         precondition(compressed.allSatisfy {
             if $0.outcome == .keptOriginal { return $0.output == nil && $0.outputSummary?.isSmaller == false }
             return $0.ok && $0.outputSummary?.isSmaller == true
@@ -437,9 +436,7 @@ enum Properties {
         try Data("broken".utf8).write(to: broken, options: .withoutOverwriting)
         let noExtension = root.appendingPathComponent("原图")
         try fm.copyItem(at: inputs[0], to: noExtension)
-        let mixed = ConversionService.batch([broken, noExtension, inputs[1]], format: format,
-                                             options: .none, cancellation: ConversionCancellation(),
-                                             directory: interruptedDir)
+        let mixed = interruptible.batch([broken, noExtension, inputs[1]])
         precondition(mixed[0].error != nil && mixed.compactMap(\.output).count == 2)
         let saved = try mixed.compactMap(\.output).map { try Data(contentsOf: $0) }
         let names = try fm.contentsOfDirectory(atPath: interruptedDir.path).sorted()
@@ -448,17 +445,16 @@ enum Properties {
         try fm.createDirectory(at: duplicate.deletingLastPathComponent(), withIntermediateDirectories: true)
         try fm.copyItem(at: inputs[1], to: duplicate)
         let collision = [inputs[0], duplicate]
-        precondition(ConversionService.groupWidth(collision[...], format: format, cancellation: ConversionCancellation()) == 1)
+        precondition(plan.groupWidth(collision[...], cancellation: ConversionCancellation()) == 1)
         let dest = root.appendingPathComponent("同名")
-        let pair = ConversionService.batch(collision, format: format, options: .none,
-                                           cancellation: ConversionCancellation(), directory: dest)
+        let pair = ConversionPlan(format: format, directory: dest).batch(collision)
         precondition(pair.compactMap { $0.output?.lastPathComponent } == ["图组-0.\(ext)","图组-0 2.\(ext)"])
         // “原名”避让已有文件时会占用“原名 2”，两种顺序都要让先来的文件先选名。
         for n in [2, 3, 10] {
             let numbered = root.appendingPathComponent("图组-0 \(n).png")
             try fm.copyItem(at: inputs[n], to: numbered)
             for order in [[inputs[0], numbered], [numbered, inputs[0]]] {
-                guard ConversionService.groupWidth(order[...], format: format, cancellation: ConversionCancellation()) == 1 else {
+                guard plan.groupWidth(order[...], cancellation: ConversionCancellation()) == 1 else {
                     throw ConversionError.failed("带编号的文件可能抢占同组输出名 \(order.map(\.lastPathComponent))")
                 }
             }
@@ -479,8 +475,9 @@ enum Properties {
             guard tone.status == 0 else { throw ConversionError.failed(tone.stderr) }
             return file
         }
+        let plan = ConversionPlan(format: format)
         func width(_ group: [URL]) -> Int {
-            ConversionService.groupWidth(group[...], format: format, cancellation: ConversionCancellation())
+            plan.groupWidth(group[...], cancellation: ConversionCancellation())
         }
         let numbered = dir.appendingPathComponent("片段-0 2.wav")
         let video = dir.appendingPathComponent("电影.mkv")
@@ -493,8 +490,8 @@ enum Properties {
         var group = inputs
         group.insert(broken, at: 2)
         let output = dir.appendingPathComponent("批量")
-        let results = ConversionService.batch(group, format: format, options: .none, cancellation: ConversionCancellation(),
-                                              directory: output)
+        let audioPlan = ConversionPlan(format: format, directory: output)
+        let results = audioPlan.batch(group)
         precondition(results.map(\.source) == group && results[2].error != nil)
         for item in results where item.source != broken {
             let reference = try Engine.convert(source: item.source, format: format, to: dir) { _ in }
@@ -507,8 +504,7 @@ enum Properties {
         for immediate in [false, true] {
             let token = ConversionCancellation()
             if immediate { token.cancel() }
-            let results = ConversionService.batch(inputs, format: format, options: .none, cancellation: token,
-                directory: output, progress: { _, _, _ in token.cancel() })
+            let results = audioPlan.batch(inputs, cancellation: token, progress: { _, _, _ in token.cancel() })
             precondition(results.count == inputs.count && results.allSatisfy { $0.outcome == .cancelled })
             let remaining = try fm.contentsOfDirectory(atPath: output.path).sorted()
             precondition(original == remaining)
@@ -736,7 +732,7 @@ enum Properties {
 
     static func files(_ root: URL) throws {
         for n in 0...8 {
-            let values: [Int?] = ConversionService.orderedMap(n) { $0.isMultiple(of: 3) ? nil : $0 }
+            let values: [Int?] = orderedMap(n) { $0.isMultiple(of: 3) ? nil : $0 }
             precondition(values == (0..<n).map { $0.isMultiple(of: 3) ? nil : $0 })
         }
         let fm = FileManager.default

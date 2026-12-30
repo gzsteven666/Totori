@@ -26,7 +26,7 @@ enum PublicationProperties {
             return file
         }
         let before = try identities([target, link] + pending)
-        let results = ConversionService.orderedMap(pending.count) { i in
+        let results = orderedMap(pending.count) { i in
             Result { try Engine.publish(pending[i], as: target) }
         }
         let outputs = try results.map { try $0.get() }

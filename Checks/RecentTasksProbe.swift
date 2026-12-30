@@ -106,7 +106,7 @@ enum RecentTasksProbe {
             let wheelBad = directory.appendingPathComponent("花瓣失败.png")
             try data.write(to: wheelGood); try Data("broken".utf8).write(to: wheelBad)
             let previousID = RecentTasksStore.shared.records.first?.id
-            ConversionRunner.run(urls: [wheelGood, wheelBad], format: jpeg)
+            ConversionRunner.run(urls: [wheelGood, wheelBad], plan: ConversionPlan(format: jpeg))
             expect(wait { RecentTasksStore.shared.records.first?.id != previousID }, "花瓣队列写入最近任务")
             let wheel = RecentTasksStore.shared.records.first
             expect(wheel?.origin == .petals && wheel?.outputs.count == 1 && wheel?.counts.failed == 1

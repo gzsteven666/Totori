@@ -90,13 +90,7 @@ final class AppModel: ObservableObject {
     var cancelledCount: Int { counts.cancelled }
 
     /// 新增输入没有任务，重试只处理当前列表内仍未成功的项，并沿用原参数。
-    private struct BatchPlan {
-        let format: OutputFormat
-        let directory: URL?
-        let stripMetadata: Bool
-        let options: CompressionOptions
-    }
-    private var lastPlan: BatchPlan?
+    private var lastPlan: ConversionPlan?
     private var activeGroup = 0..<0
 
     var currentKind: FileKind? { files.first?.kind }
@@ -197,8 +191,8 @@ final class AppModel: ObservableObject {
         guard !isConverting, let format = selectedFormat, !inputs.isEmpty else { return }
         var options = format.supportsTaskQuality ? taskQuality.options : .none
         if supportsSpreadsheetPDFLayout { options.spreadsheetPDFLayout = spreadsheetPDFLayout }
-        let plan = BatchPlan(format: format, directory: useSourceFolder ? nil : outputDirectory,
-                             stripMetadata: stripMetadata, options: options)
+        let plan = ConversionPlan(format: format, options: options, directory: useSourceFolder ? nil : outputDirectory,
+                                  stripMetadata: stripMetadata)
         lastPlan = plan
         jobs.removeAll()
         start(plan, urls: inputs.map(\.url))
@@ -222,7 +216,7 @@ final class AppModel: ObservableObject {
         if !pending.isEmpty { start(lastPlan, urls: pending) }
     }
 
-    private func start(_ plan: BatchPlan, urls: [URL]) {
+    private func start(_ plan: ConversionPlan, urls: [URL]) {
         let cancellation = ConversionCancellation()
         let count = Double(urls.count)
         for url in urls { jobs[url] = .queued }
@@ -238,9 +232,7 @@ final class AppModel: ObservableObject {
             }
         }
         DispatchQueue.global(qos: .userInitiated).async {
-            let executed = ConversionService.batch(urls, format: plan.format, options: plan.options,
-                cancellation: cancellation, strip: plan.stripMetadata, directory: plan.directory,
-                start: { range in
+            let executed = plan.batch(urls, cancellation: cancellation, start: { range in
                 update { model in
                     guard !model.cancelRequested else { return }
                     model.activeGroup = range

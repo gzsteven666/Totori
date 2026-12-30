@@ -114,8 +114,8 @@ private func runChecks() {
         let format = FormatCatalog.documents.first { $0.ext == "png" }!
         let start = DispatchTime.now().uptimeNanoseconds
         var batch: DocumentPrefetch?
-        let results = ConversionService.batch(urls, format: format, options: .none, cancellation: ConversionCancellation(),
-                                              onPrepared: { batch = $0 }, directory: directory)
+        let plan = ConversionPlan(format: format, directory: directory)
+        let results = plan.batch(urls, onPrepared: { batch = $0 })
         guard results.allSatisfy(\.ok) else { print(results.compactMap(\.error)); exit(1) }
         let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
         print("hits=\(batch?.hits ?? 0)（\(String(format: "%.6f", elapsed)) 秒）")

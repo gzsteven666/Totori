@@ -118,7 +118,7 @@ final class MoreFormatsWindow {
                                    onCancel: { [weak self] in self?.panel.close() },
                                    onConvert: { [weak self] format in
             self?.panel.close()
-            ConversionRunner.run(urls: urls, format: format)
+            ConversionRunner.run(urls: urls, plan: .init(format: format, options: .fromDefaults()))
         })
         panel.show("Totori · 更多格式", width: 450, height: 280, id: "totori.moreFormats", content: view)
     }
