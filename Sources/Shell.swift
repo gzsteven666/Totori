@@ -20,107 +20,68 @@ enum ConversionError: LocalizedError {
 enum Shell {
     /// Process 的启动、停止与收尾共用一把锁；定时回调不会作用于后续任务。
     private final class ProcessControl: @unchecked Sendable {
-        let process: Process
+        private enum Phase { case ready, running, cancelled, timedOut, finished }
+        private let process: Process
         private let lock = NSLock()
-        private var started = false
-        private var finished = false
-        private var cancelled = false
-        private var didTimeOut = false
-        private var timeoutWork: DispatchWorkItem?
-        private var killWork: DispatchWorkItem?
+        private var phase = Phase.ready
+        private var pending: DispatchWorkItem?
+        private var absolute = DispatchTime.distantFuture
+        private var idle = DispatchTime.distantFuture
 
         init(_ process: Process) { self.process = process }
 
-        func start() throws {
-            lock.lock()
-            defer { lock.unlock() }
-            if cancelled { throw CancellationError() }
-            try process.run()
-            started = true
-        }
-
-        func cancel() { stop(isTimeout: false) }
-
-        private var lastActivity = Date()
-        private var idleWork: DispatchWorkItem?
-
-        /// 记录一次"有进展"，长任务据此区分仍在工作与已卡死。
-        func touch() {
-            lock.lock()
-            lastActivity = Date()
-            lock.unlock()
-        }
-
-        /// 连续 `interval` 秒没有 touch 才终止进程；只要持续有进展，总耗时不设上限。
-        func scheduleIdleTimeout(_ interval: TimeInterval) {
-            guard interval > 0 else { return }
-            lock.lock()
-            lastActivity = Date()
-            lock.unlock()
-            armIdleCheck(after: interval, interval: interval)
-        }
-
-        private func armIdleCheck(after delay: TimeInterval, interval: TimeInterval) {
-            let work = DispatchWorkItem { [weak self] in
-                guard let self else { return }
-                self.lock.lock()
-                let remaining = interval - Date().timeIntervalSince(self.lastActivity)
-                let done = self.finished
-                self.lock.unlock()
-                if done { return }
-                if remaining <= 0 { self.stop(isTimeout: true) }
-                else { self.armIdleCheck(after: remaining, interval: interval) }
+        func start(timeout: TimeInterval, idleTimeout: TimeInterval) throws {
+            try lock.withLock {
+                guard phase == .ready else { throw CancellationError() }
+                try process.run()
+                phase = .running
+                if timeout > 0 { absolute = .now() + timeout }
+                if idleTimeout > 0 { idle = .now() + idleTimeout }
+                if min(absolute, idle) != .distantFuture { armTimeout() }
             }
-            lock.lock()
-            guard !finished else { lock.unlock(); return }
-            idleWork = work
-            lock.unlock()
-            DispatchQueue.global().asyncAfter(deadline: .now() + delay, execute: work)
         }
 
-        func scheduleTimeout(_ interval: TimeInterval) {
-            guard interval > 0 else { return }
-            let work = DispatchWorkItem { [weak self] in self?.stop(isTimeout: true) }
-            lock.lock()
-            guard !finished else { lock.unlock(); return }
-            timeoutWork = work
-            lock.unlock()
-            DispatchQueue.global().asyncAfter(deadline: .now() + interval, execute: work)
+        /// 用单调时钟计时。只更新空闲期限，已有闹钟醒来时在锁内复查。
+        func touch(_ interval: TimeInterval) {
+            lock.withLock { idle = .now() + interval }
         }
 
-        private func stop(isTimeout: Bool) {
-            lock.lock()
-            defer { lock.unlock() }
-            guard !finished else { return }
-            if isTimeout {
-                guard started, process.isRunning else { return }
-                didTimeOut = true
-            } else {
-                cancelled = true
+        func cancel() { stop(timeout: false) }
+
+        private func armTimeout() {
+            let work = DispatchWorkItem { [weak self] in self?.stop(timeout: true) }
+            pending = work
+            DispatchQueue.global().asyncAfter(deadline: min(absolute, idle), execute: work)
+        }
+
+        private func stop(timeout: Bool) {
+            lock.withLock {
+                if phase == .ready { phase = .cancelled; return }
+                guard phase == .running, process.isRunning else { return }
+                if timeout && DispatchTime.now() < min(absolute, idle) { return armTimeout() }
+                phase = timeout ? .timedOut : .cancelled
+                pending?.cancel()
+                process.terminate()
+                let work = DispatchWorkItem { [weak self] in self?.forceStop() }
+                pending = work
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.4, execute: work)
             }
-            guard started, process.isRunning, killWork == nil else { return }
-            process.terminate()
-            let work = DispatchWorkItem { [weak self] in self?.forceStop() }
-            killWork = work
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.4, execute: work)
         }
 
         private func forceStop() {
-            lock.lock()
-            defer { lock.unlock() }
-            guard started, !finished, process.isRunning else { return }
-            // 只回收这一只 Process，绝不按名称或进程组终止其他任务。
-            _ = Darwin.kill(process.processIdentifier, SIGKILL)
+            lock.withLock {
+                // 只回收自己启动且仍在停止中的进程。
+                guard phase == .cancelled || phase == .timedOut, process.isRunning else { return }
+                _ = Darwin.kill(process.processIdentifier, SIGKILL)
+            }
         }
 
         func finish() -> Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            finished = true
-            timeoutWork?.cancel()
-            idleWork?.cancel()
-            killWork?.cancel()
-            return didTimeOut
+            lock.withLock {
+                pending?.cancel()
+                defer { phase = .finished }
+                return phase == .timedOut
+            }
         }
     }
 
@@ -207,7 +168,7 @@ enum Shell {
         // 用退出通知唤醒等待线程，避免短任务在 waitUntilExit 的运行循环中多等一轮。
         let exited = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in exited.signal() }
-        try control.start()
+        try control.start(timeout: timeout, idleTimeout: idleTimeout)
         // 启动成功后才启动读线程。若启动失败，管道写端没有子进程负责关闭。
         let readers = DispatchGroup()
         let lock = NSLock()
@@ -236,7 +197,7 @@ enum Shell {
             var pending = Data()
             func emit(_ bytes: Data) {
                 let line = String(decoding: bytes, as: UTF8.self)
-                if (isProgress?(line) ?? true) && idleTimeout > 0 { control.touch() }
+                if (isProgress?(line) ?? true) && idleTimeout > 0 { control.touch(idleTimeout) }
                 onStdoutLine?(line)
             }
             drain(outPipe) { data in
@@ -251,9 +212,6 @@ enum Shell {
                 if !pending.isEmpty { emit(pending) }
             }
         }
-        // 单文件上限保留；退出后取消超时工作，避免旧计时器误报。
-        control.scheduleTimeout(timeout)
-        control.scheduleIdleTimeout(idleTimeout)
         exited.wait()
         let timedOut = control.finish()
         try cancellation?.check()
