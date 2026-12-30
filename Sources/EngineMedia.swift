@@ -201,10 +201,10 @@ extension Engine {
         let result = try run(arguments)
         guard result.status != 0, !result.timedOut else { return result }
         var fallback = arguments
-        if let i = fallback.firstIndex(of: "-hwaccel") {
+        if let i = fallback.firstIndex(of: "prores_videotoolbox") {
+            fallback[i] = "prores_ks"    // AV1 仍需要解码器。
+        } else if let i = fallback.firstIndex(of: "-hwaccel") {
             fallback.removeSubrange(i...(i + 1))
-        } else if let i = fallback.firstIndex(of: "prores_videotoolbox") {
-            fallback[i] = "prores_ks"
         } else { return result }
         cleanup()
         return try run(fallback)
@@ -305,10 +305,10 @@ extension Engine {
         }
 
         func useHardwareDecode(for ext: String) -> Bool {
-            guard ext == "mkv", pixelFormat == "yuv420p", progressive else { return false }
-            // 随包的 AV1 解码器即使处理短片也需要硬件支持。
-            if videoCodec == "av1" { return true }
-            guard duration >= 60 else { return false }
+            guard pixelFormat == "yuv420p", progressive else { return false }
+            // 随包的 AV1 解码器需要系统支持，短片和封面也一样。提取音频不解码画面。
+            if videoCodec == "av1" { return !FormatCatalog.audioOutputExts.contains(ext) }
+            guard ext == "mkv", duration >= 60 else { return false }
             if videoCodec == "vp9" { return height == 2160 && (width == 3840 || width == 4096) }
             return videoCodec == "hevc" || (videoCodec == "h264" && (height ?? 0) >= 1080)
         }

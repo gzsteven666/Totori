@@ -13,12 +13,15 @@ enum TrimExport {
 
         let ext = url.pathExtension.lowercased()
 
-        let input = ["-i", url.path]
         let seek = ["-ss", String(format: "%.3f", start)]
         let durationText = String(format: "%.3f", wanted)
         let container = ext == "m4v" ? "mp4" : ext
         let multi = !isAudioOnly && Engine.multiTrackContainers.contains(container)
         let info = multi ? try Engine.probeMedia(url, timeout: 30) : nil
+        var input = ["-i", url.path]
+        if let info, info.videoCodec == "av1", info.useHardwareDecode(for: container) {
+            input = ["-hwaccel", "auto"] + input
+        }
         var output = ["-t", durationText]
         if let info {
             output += Engine.streamMapping(for: container) + (try info.subtitleMapping(container))

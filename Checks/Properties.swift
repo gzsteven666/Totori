@@ -345,8 +345,10 @@ enum Properties {
                     precondition(!info.useHardwareDecode(for: "mov"))
                     precondition(info.useHardwareDecode(for: "mkv") == (duration >= 60 && supported))
                     info.videoCodec = "av1"
-                    precondition(!info.useHardwareDecode(for: "mp4"))
-                    precondition(info.useHardwareDecode(for: "mkv") == supported)
+                    for output in FormatCatalog.medias {
+                        let needsVideo = !FormatCatalog.audioOutputExts.contains(output.ext)
+                        precondition(info.useHardwareDecode(for: output.ext) == (supported && needsVideo))
+                    }
                     info.videoCodec = "vp9"
                     for (width, height, eligible) in [(1280,720,false), (1920,1080,false), (1920,2160,false),
                                                        (3840,1080,false), (3840,2160,true), (4096,2160,true)] {
@@ -635,11 +637,12 @@ enum Properties {
             }
         }
         // 每轮结果取成功、失败或超时，穷举硬件和软件重试。
-        for encoder in ["prores_videotoolbox", "libx264", "other"] {
+        for (encoder, decode) in [("prores_videotoolbox", false), ("prores_videotoolbox", true),
+                                  ("libx264", true), ("other", false)] {
             for sub in [false,true] {
                 for scenario in 0..<9 {
                     var attempts = [[String]](), removed = 0, code = scenario
-                    let hw = encoder == "libx264" ? ["-hwaccel", "auto"] : []
+                    let hw = decode ? ["-hwaccel", "auto"] : []
                     let tail = ["-map", "0:a?", "-c:a", "copy"] + (sub ? ["-map", "0:s:0"] : []) + ["out"]
                     let input = hw + ["-i", "/tmp/auto", "-c:v", encoder] + tail
                     let result = Engine.runMedia(input, cleanup: { removed += 1 }) { args in
@@ -656,7 +659,8 @@ enum Properties {
                     precondition(attempts.first == input)
                     if count == 2 {
                         let software = encoder == "libx264" ? encoder : "prores_ks"
-                        precondition(attempts.last == ["-i", "/tmp/auto", "-c:v", software] + tail)
+                        let decoder = encoder == "libx264" ? [] : hw
+                        precondition(attempts.last == decoder + ["-i", "/tmp/auto", "-c:v", software] + tail)
                     }
                 }
             }
