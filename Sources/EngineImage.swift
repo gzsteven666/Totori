@@ -102,14 +102,23 @@ extension Engine {
         return downscaled(source, maxSide: CGFloat(max(width, height)))
     }
 
+    /// 浮窗、文件列表和对比共用同一种解码规则，各入口自行限制预览尺寸。
+    static func preview(_ url: URL, maxSide: CGFloat) -> CGImage? {
+        guard !Task.isCancelled, let source = CGImageSourceCreateWithURL(url as CFURL,
+            [kCGImageSourceShouldCache: false] as CFDictionary), !Task.isCancelled else { return nil }
+        let image = downscaled(source, maxSide: maxSide, cacheImmediately: true)
+        return Task.isCancelled ? nil : image
+    }
+
     /// 需要缩边时，直接返回已校正方向的像素
-    static func downscaled(_ source: CGImageSource, maxSide: CGFloat?) -> CGImage? {
+    static func downscaled(_ source: CGImageSource, maxSide: CGFloat?, cacheImmediately: Bool = false) -> CGImage? {
         guard let maxSide, maxSide > 0 else { return nil }
-        let options: [CFString: Any] = [
+        var options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: Int(maxSide),
         ]
+        if cacheImmediately { options[kCGImageSourceShouldCacheImmediately] = true }
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 

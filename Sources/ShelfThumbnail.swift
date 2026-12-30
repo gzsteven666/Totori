@@ -1,6 +1,5 @@
 import AppKit
 import AVFoundation
-import ImageIO
 import UniformTypeIdentifiers
 
 /// 浮窗缩略图：后台生成、内存有界、按文件版本校验，
@@ -51,16 +50,7 @@ struct ShelfThumbnailStore: Sendable {
     private static func render(_ url: URL, maxPixel: CGFloat) async -> CGImage? {
         guard !Task.isCancelled else { return nil }
         if isVideo(url) { return await videoFrame(url, maxPixel: maxPixel) }
-        guard let source = CGImageSourceCreateWithURL(
-            url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary
-        ) else { return nil }
-        guard !Task.isCancelled else { return nil }
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: Int(maxPixel),
-            kCGImageSourceShouldCacheImmediately: true,
-        ] as CFDictionary)
+        return Engine.preview(url, maxSide: maxPixel)
     }
 
     static func isVideo(_ url: URL) -> Bool {

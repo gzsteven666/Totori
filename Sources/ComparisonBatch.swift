@@ -1,6 +1,5 @@
 import Foundation
 import CoreGraphics
-import ImageIO
 import UniformTypeIdentifiers
 
 /// 成功结果由任务提供；这里按图片类型筛选，保持原有顺序而不触碰文件。
@@ -42,26 +41,13 @@ struct ComparisonPairPreview: @unchecked Sendable {
                                          sourceImage: nil, outputImage: nil)
         }
         let bitmaps = Task.detached(priority: .userInitiated) {
-            let first = loadBitmap(source)
-            let second = loadBitmap(output)
+            let first = Engine.preview(source, maxSide: CGFloat(maximumSide))
+            let second = Engine.preview(output, maxSide: CGFloat(maximumSide))
             return (first, second)
         }
         let images = await withTaskCancellationHandler(operation: { await bitmaps.value },
                                                        onCancel: { bitmaps.cancel() })
         return ComparisonPairPreview(sourceMetadata: metadata.0, outputMetadata: metadata.1,
                                      sourceImage: images.0, outputImage: images.1)
-    }
-
-    private static func loadBitmap(_ url: URL) -> CGImage? {
-        guard !Task.isCancelled,
-              let source = CGImageSourceCreateWithURL(url as CFURL,
-                  [kCGImageSourceShouldCache: false] as CFDictionary),
-              let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                  kCGImageSourceCreateThumbnailFromImageAlways: true,
-                  kCGImageSourceCreateThumbnailWithTransform: true,
-                  kCGImageSourceThumbnailMaxPixelSize: maximumSide,
-                  kCGImageSourceShouldCacheImmediately: true
-              ] as CFDictionary), !Task.isCancelled else { return nil }
-        return thumbnail
     }
 }

@@ -748,10 +748,25 @@ enum Properties {
 
     static func images(_ root: URL) throws {
         let url = root.appendingPathComponent("input")
+        // 六个不对称的灰阶区块，所有像素都参与校验，避免纯色图片掩盖镜像或翻转错误。
+        func raster(_ image: CGImage) -> [UInt8] {
+            let w = image.width, h = image.height
+            let canvas = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                   space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
+            canvas.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return Array(UnsafeBufferPointer(start: canvas.data!.assumingMemoryBound(to: UInt8.self), count: w * h))
+        }
+        let webp = FormatCatalog.images.first { $0.ext == "webp" && Shell.which("cwebp") != nil }
         for depth in [8,16] {
             for space in [CGColorSpace.sRGB, CGColorSpace.displayP3] {
                 let ctx = CGContext(data: nil, width: 48, height: 24, bitsPerComponent: depth, bytesPerRow: 0,
                                     space: CGColorSpace(name: space)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                for i in 0..<6 {
+                    ctx.setFillColor(CGColor(gray: CGFloat(i + 1) / 7, alpha: 1))
+                    ctx.fill(CGRect(x: i % 3 * 16, y: i / 3 * 12, width: 16, height: 12))
+                }
+                let originalPixels = raster(ctx.makeImage()!)
+                precondition(Set(originalPixels).count >= 6)
                 for orientation in 1...8 {
                     let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.tiff" as CFString, 1, nil)!
                     CGImageDestinationAddImage(dest, ctx.makeImage()!, [kCGImagePropertyOrientation: orientation] as CFDictionary)
@@ -762,7 +777,31 @@ enum Properties {
                     precondition(image.width == (orientation >= 5 ? 24 : 48), label)
                     precondition(image.bitsPerComponent == depth && image.colorSpace?.name == space, label)
                     let baked = Engine.orientationBaked(source) ?? CGImageSourceCreateImageAtIndex(source, 0, nil)
-                    precondition(baked?.width == image.width, label)
+                    func compare(_ result: CGImage?, _ kind: String, lossy: Bool = false) throws {
+                        guard let result, result.width == image.width, result.height == image.height else {
+                            throw ConversionError.failed("\(label) \(kind) 尺寸错误")
+                        }
+                        let pixels = raster(result)
+                        for y in 0..<24 {
+                            for x in 0..<48 {
+                                if lossy && (x % 16 != 8 || y % 12 != 6) { continue }
+                                let u = [2,3,7,8].contains(orientation) ? 47 - x : x
+                                let v = [3,4,6,7].contains(orientation) ? 23 - y : y
+                                let offset = orientation >= 5 ? u * 24 + v : v * 48 + u
+                                let error = abs(Int(pixels[offset]) - Int(originalPixels[y * 48 + x]))
+                                guard error <= (lossy ? 10 : 2) else {
+                                    throw ConversionError.failed("\(label) \(kind) 像素 \(x),\(y) 误差 \(error)")
+                                }
+                            }
+                        }
+                    }
+                    try compare(image, "清元数据")
+                    try compare(baked, "方向校正")
+                    if let webp, depth == 8, space == CGColorSpace.sRGB {
+                        let output = try Engine.convert(source: url, format: webp, to: root) { _ in }
+                        let source = CGImageSourceCreateWithURL(output as CFURL, nil)
+                        try compare(source.flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }, "WebP", lossy: true)
+                    }
                 }
                 let original = try Data(contentsOf: url)
                 let output = try Engine.convert(source: url, format: FormatCatalog.images.first { $0.ext == "tiff" }!,
