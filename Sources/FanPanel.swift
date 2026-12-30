@@ -310,24 +310,13 @@ final class FanController {
     )
 
     private func makePanel() -> FanPanel {
-        let panel = FanPanel(
-            contentRect: NSRect(x: 0, y: 0, width: model.canvas, height: model.canvas),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = false
-        panel.level = .floating
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        panel.ignoresMouseEvents = false
-        panel.isReleasedWhenClosed = false
+        let size = NSSize(width: model.canvas, height: model.canvas)
+        let panel = FanPanel(overlay: size)
         panel.hidesOnDeactivate = false
         panel.animationBehavior = .none
 
         // 没有底盘：容器完全透明，只显示花瓣、中心说明和小手
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: model.canvas, height: model.canvas))
+        let container = NSView(frame: NSRect(origin: .zero, size: size))
 
         container.wantsLayer = true
         host.frame = container.bounds

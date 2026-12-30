@@ -116,11 +116,7 @@ final class FileShelf {
         // 浮窗是 nonactivatingPanel；显式激活后再开选择器，确保路径快捷键送到对话框。
         NSApp.activate(ignoringOtherApps: true)
         panel?.makeKeyAndOrderFront(nil)
-        let picker = NSOpenPanel()
-        picker.allowsMultipleSelection = true
-        picker.canChooseDirectories = false
-        picker.canChooseFiles = true
-        if picker.runModal() == .OK { add(picker.urls) }
+        if let urls = PanelKit.choose() { add(urls) }
         // 添加或取消都回到发起操作的浮窗，避免下一次快捷键落到主窗口。
         if isVisible {
             panel?.makeKeyAndOrderFront(nil)
@@ -237,20 +233,9 @@ final class FileShelf {
 
     private func makePanel() -> ShelfPanel {
         let size = expandedSize
-        let panel = ShelfPanel(
-            contentRect: NSRect(origin: .zero, size: size),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
+        let panel = ShelfPanel(overlay: size, shadow: true, transient: false)
         panel.title = "Totori · 文件浮窗"
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.level = .floating
-        panel.isMovableByWindowBackground = false   // 背景不再整块拖动，避免抢走文件拖出
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.isReleasedWhenClosed = false
+        panel.isMovableByWindowBackground = false   // 避免抢走文件拖出
 
         let container = ShelfContainer(frame: NSRect(origin: .zero, size: size))
         container.wantsLayer = true

@@ -1,9 +1,33 @@
 import AppKit
 import SwiftUI
 
-/// 通用浮动面板：所有工具窗口都从这里出，避免每个功能各写一套
+extension NSPanel {
+    /// 花瓣、进度和浮窗都不抢激活状态。浮窗保留阴影并参与常规窗口切换。
+    convenience init(overlay size: NSSize, shadow: Bool = false, transient: Bool = true) {
+        self.init(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel],
+                  backing: .buffered, defer: false)
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = shadow
+        level = .floating
+        ignoresMouseEvents = false
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        if transient { collectionBehavior.insert(.transient) }
+        isReleasedWhenClosed = false
+    }
+}
+
+/// 工具面板的显示、隐藏和文件选择。
 @MainActor
 final class PanelKit {
+    static func choose(directory: Bool = false) -> [URL]? {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = directory
+        panel.canChooseFiles = !directory
+        panel.allowsMultipleSelection = !directory
+        return panel.runModal() == .OK ? panel.urls : nil
+    }
+
     private var current: NSWindow?
 
     func hide() { current?.orderOut(nil) }
@@ -21,8 +45,6 @@ final class PanelKit {
         )
         panel.title = title
         panel.titlebarAppearsTransparent = true
-        panel.isReleasedWhenClosed = false
-        panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.contentView = NSHostingView(rootView: content.followsTheme())
         if let id { panel.identifier = NSUserInterfaceItemIdentifier(id) }
@@ -34,13 +56,13 @@ final class PanelKit {
         let window = current ?? NSWindow(contentRect: NSRect(origin: .zero, size: size),
                                          styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = title
-        window.isReleasedWhenClosed = false
-        window.level = .floating
         window.contentView = NSHostingView(rootView: content)
         present(window, size: size)
     }
 
     private func present(_ panel: NSWindow, size: NSSize) {
+        panel.isReleasedWhenClosed = false
+        panel.level = .floating
         panel.setContentSize(size)
         panel.center()
         current = panel
@@ -124,20 +146,7 @@ final class ProgressHUD {
     func attach() {
         guard panel == nil else { return }
         let size = NSSize(width: 340, height: 112)
-        let panel = NSPanel(
-            contentRect: NSRect(origin: .zero, size: size),
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = false
-        panel.level = .floating
-        panel.ignoresMouseEvents = false
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        panel.isReleasedWhenClosed = false
-
+        let panel = NSPanel(overlay: size)
         let host = NSHostingView(rootView: ProgressHUDView().environmentObject(ProgressCenter.shared))
         host.frame = NSRect(origin: .zero, size: size)
         panel.contentView = host

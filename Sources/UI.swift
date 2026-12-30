@@ -469,13 +469,9 @@ struct ContentView: View {
     // MARK: 动作
 
     private func choose(directory: Bool = false) {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = directory
-        panel.canChooseFiles = !directory
-        panel.allowsMultipleSelection = !directory
-        guard panel.runModal() == .OK else { return }
-        if !directory { model.add(urls: panel.urls) }
-        else if let url = panel.url {
+        guard let urls = PanelKit.choose(directory: directory) else { return }
+        if !directory { model.add(urls: urls) }
+        else if let url = urls.first {
             model.outputDirectory = url
             model.useSourceFolder = false
         }
