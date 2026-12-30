@@ -9,6 +9,7 @@ enum Properties {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
         precondition(CancellationProperties.verify())
+        try PublicationProperties.verify(root)
         try catalog(root)
         media()
         remux()

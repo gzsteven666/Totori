@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 // MARK: - 转换引擎
 
@@ -88,20 +89,37 @@ enum Engine {
             }
             try cancellation?.check()
             // 发布后即为完成的文件；后到的取消保留这一结果，在下个文件前停止。
-            return try publish(produced, as: directory.appendingPathComponent(produced.lastPathComponent))
+            let preferred = directory.appendingPathComponent(produced.lastPathComponent, isDirectory: produced.hasDirectoryPath)
+            return try publish(produced, as: preferred)
         }
     }
 
-    private static let publishLock = NSLock()
+    private static let fallbackLock = NSLock()
 
-    /// 只在发布时选一次名字。文件夹的点是主名的一部分，不拆扩展名。
+    /// 暂存目录在目标卷上。先原子移入，只有重名时才查询文件类型并计算编号。
     static func publish(_ pending: URL, as preferred: URL) throws -> URL {
-        let folder = try pending.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
-        return try publishLock.withLock {
-            let target = OutputNaming.available(for: preferred, folder: folder)
-            try FileManager.default.moveItem(at: pending, to: target)
-            return target
+        let source = pending.path
+        func move(to target: URL) throws -> Bool {
+            if Darwin.renamex_np(source, target.path, UInt32(RENAME_EXCL)) == 0 { return true }
+            let code = errno
+            switch code {
+            case EEXIST, EISDIR, ENOTEMPTY: return false
+            case ENOTDIR where OutputNaming.occupied(target): return false
+            case ENOTSUP, EOPNOTSUPP:
+                return try fallbackLock.withLock {
+                    guard !OutputNaming.occupied(target) else { return false }
+                    try FileManager.default.moveItem(at: pending, to: target)
+                    return true
+                }
+            default:
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [NSFilePathErrorKey: target.path])
+            }
         }
+        if try move(to: preferred) { return preferred }
+        let folder = try pending.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
+        let stem = folder ? preferred : preferred.deletingPathExtension()
+        return try OutputNaming.first(in: preferred.deletingLastPathComponent(), base: stem.lastPathComponent,
+                                      ext: folder ? nil : preferred.pathExtension, startingAt: 2, accept: move)
     }
 
     // MARK: 压缩包

@@ -1,5 +1,6 @@
 import AppKit
 import PDFKit
+import Darwin
 
 // MARK: - 通用：输出路径
 
@@ -10,21 +11,26 @@ enum OutputNaming {
         return available(in: directory, base: base + suffix, ext: ext ?? source.pathExtension)
     }
 
-    static func available(for preferred: URL, folder: Bool) -> URL {
-        let stem = folder ? preferred : preferred.deletingPathExtension()
-        return available(in: preferred.deletingLastPathComponent(), base: stem.lastPathComponent,
-                         ext: folder ? nil : preferred.pathExtension)
+    /// 断开的符号链接仍占用名字。fileExists 会跟随链接，误报可用。
+    static func occupied(_ url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.path, &info) == 0
     }
 
     static func available(in directory: URL, base: String, ext: String?) -> URL {
+        first(in: directory, base: base, ext: ext, startingAt: 1) { !occupied($0) }
+    }
+
+    static func first(in directory: URL, base: String, ext: String?, startingAt start: Int,
+                      accept: (URL) throws -> Bool) rethrows -> URL {
         let ending = ext.flatMap { $0.isEmpty ? nil : ".\($0)" } ?? ""
-        var candidate = directory.appendingPathComponent(base + ending)
-        var index = 2
-        while FileManager.default.fileExists(atPath: candidate.path) {
-            candidate = directory.appendingPathComponent("\(base) \(index)\(ending)")
+        var index = start
+        while true {
+            let name = index == 1 ? base + ending : "\(base) \(index)\(ending)"
+            let candidate = directory.appendingPathComponent(name, isDirectory: false)
+            if try accept(candidate) { return candidate }
             index += 1
         }
-        return candidate
     }
 }
 
