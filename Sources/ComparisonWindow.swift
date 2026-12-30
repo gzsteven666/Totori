@@ -1,50 +1,12 @@
 import AppKit
 import SwiftUI
-import ImageIO
 import Quartz
 
 /// 转换结果入口。每次打开替换上一次请求，关闭窗口后不再接收迟到结果。
 @MainActor
 final class ComparisonWindow: NSObject, NSWindowDelegate {
     static let shared = ComparisonWindow()
-    private var window: NSWindow?
-    private var model: ComparisonModel?
-    private var previewWindows: [NSWindow] = []
-    private var resignObserver: NSObjectProtocol?
-
-    func present(source: URL, output: URL) {
-        present(ComparisonModel(source: source, output: output))
-    }
-
-    /// 仅图片结果组成连续对比；点开非图片结果时保留原有快速查看入口。
-    func present(pairs: [OutputComparison], selectedOutput: URL? = nil) {
-        let selected = selectedOutput.flatMap { selected in pairs.first { $0.output == selected } }
-        if let selected, !ComparisonBatch.isImagePair(selected) {
-            present(source: selected.source, output: selected.output)
-            return
-        }
-        let images = ComparisonBatch.imagePairs(pairs)
-        guard !images.isEmpty else {
-            if let pair = selected ?? pairs.first { present(source: pair.source, output: pair.output) }
-            return
-        }
-        present(ComparisonModel(pairs: images, selectedOutput: selectedOutput))
-    }
-
-    private func present(_ model: ComparisonModel) {
-        self.model?.cancel(clearBatch: true)
-        self.model = model
-        let window = self.window ?? makeWindow()
-        self.window = window
-        window.contentView = NSHostingView(rootView: ComparisonView(model: model) { [weak self] url in
-            self?.quickLook(url)
-        }.followsTheme())
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
-        model.load()
-    }
-
-    private func makeWindow() -> NSWindow {
+    private lazy var window: NSWindow = {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 720),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
@@ -53,13 +15,37 @@ final class ComparisonWindow: NSObject, NSWindowDelegate {
         window.minSize = NSSize(width: 760, height: 520)
         window.isReleasedWhenClosed = false
         window.delegate = self
-        resignObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.didResignKeyNotification, object: window, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.model?.releaseHold() }
-        }
         window.center()
         return window
+    }()
+
+    private var model: ComparisonModel?
+    private var previewWindows: [NSWindow] = []
+
+    /// 仅图片结果组成连续对比；点开非图片结果时保留原有快速查看入口。
+    func present(pairs: [OutputComparison], selectedOutput: URL? = nil) {
+        guard let first = pairs.first else { return }
+        let selected = selectedOutput.flatMap { selected in pairs.first { $0.output == selected } }
+        let batch: [OutputComparison]
+        if let selected, !ComparisonBatch.isImagePair(selected) {
+            batch = [selected]
+        } else {
+            let images = ComparisonBatch.imagePairs(pairs)
+            batch = images.isEmpty ? [first] : images
+        }
+        let model = ComparisonModel(pairs: batch, selectedOutput: selectedOutput)
+        self.model?.cancel()
+        self.model = model
+        window.contentView = NSHostingView(rootView: ComparisonView(model: model) { [weak self] url in
+            self?.quickLook(url)
+        }.followsTheme())
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        model.load()
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        if notification.object as? NSWindow === window { model?.releaseHold() }
     }
 
     private func quickLook(_ url: URL) {
@@ -84,21 +70,14 @@ final class ComparisonWindow: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         guard let closing = notification.object as? NSWindow else { return }
         if closing === window {
-            model?.releaseHold()
-            model?.cancel(clearBatch: true)
+            model?.cancel()
             model = nil
-            window?.contentView = nil
-            let previews = previewWindows
-            previews.forEach { $0.close() }
+            window.contentView = nil
+            for preview in previewWindows { preview.close() }
             previewWindows.removeAll()
         } else {
             previewWindows.removeAll { $0 === closing }
         }
-    }
-
-    /// 对比窗口会保留并重用，失焦监听随控制器释放，避免第二次打开失去恢复能力。
-    deinit {
-        if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
     }
 }
 
@@ -108,94 +87,62 @@ final class ComparisonModel: ObservableObject {
     @Published private(set) var selectedIndex: Int
     var source: URL { pairs.indices.contains(selectedIndex) ? pairs[selectedIndex].source : URL(fileURLWithPath: "/") }
     var output: URL { pairs.indices.contains(selectedIndex) ? pairs[selectedIndex].output : URL(fileURLWithPath: "/") }
-    var canMovePrevious: Bool { selectedIndex > 0 && !pairs.isEmpty }
+    var canMovePrevious: Bool { selectedIndex > 0 }
     var canMoveNext: Bool { selectedIndex + 1 < pairs.count }
     var positionText: String { "第 \(selectedIndex + 1) / \(pairs.count) 张" }
-    var hasImageBatch: Bool { !pairs.isEmpty && pairs.allSatisfy(ComparisonBatch.isImagePair) }
-    @Published var sourceMetadata: FileMetadataSnapshot?
-    @Published var outputMetadata: FileMetadataSnapshot?
-    @Published var sourceBitmap: CGImage?
-    @Published var outputBitmap: CGImage?
-    @Published var loading = true
+    private let imageBatch: Bool
+    var hasImageBatch: Bool { imageBatch && !pairs.isEmpty }
+
+    @Published private var preview: ComparisonPairPreview?
+    var sourceMetadata: FileMetadataSnapshot? { preview?.sourceMetadata }
+    var outputMetadata: FileMetadataSnapshot? { preview?.outputMetadata }
+    var sourceBitmap: CGImage? { preview?.sourceImage }
+    var outputBitmap: CGImage? { preview?.outputImage }
+    var loading: Bool { preview == nil && !pairs.isEmpty }
+    var fileMissing: Bool { sourceMetadata?.isReadable == false || outputMetadata?.isReadable == false }
     @Published var fit = true
     @Published var zoom = 1.0
     @Published var anchor = CGPoint(x: 0.5, y: 0.5)
 
-    enum ComparisonMode: String, CaseIterable, Identifiable {
+    enum ComparisonMode: String {
         case sideBySide, divider
-        var id: String { rawValue }
         var title: String { self == .sideBySide ? "并排" : "分界" }
     }
 
-    @Published private(set) var mode: ComparisonMode = .sideBySide
-    private(set) var preferredMode: ComparisonMode = .sideBySide
-    @Published var divider: Double = 0.5
+    @Published var preferredMode: ComparisonMode = .sideBySide
+    var mode: ComparisonMode { canUseDivider ? preferredMode : .sideBySide }
+    var dividerUnavailable: Bool { preferredMode != mode && !loading }
+    @Published private(set) var divider: Double = 0.5
     @Published var holdOriginal = false      // 按住查看
     @Published var lockOriginal = false      // 可访问替代：锁定查看
-    @Published var dividerUnavailable = false
 
     var showingOriginalOnly: Bool { holdOriginal || lockOriginal }
 
     /// 像素尺寸一致才允许分界，否则无法逐像素对齐
     var canUseDivider: Bool {
-        guard let a = sourceMetadata, let b = outputMetadata,
-              let aw = a.pixelWidth, let ah = a.pixelHeight,
-              let bw = b.pixelWidth, let bh = b.pixelHeight else { return false }
-        return aw == bw && ah == bh && sourceBitmap != nil && outputBitmap != nil
+        guard let width = sourceMetadata?.pixelWidth, let height = sourceMetadata?.pixelHeight else { return false }
+        return width == outputMetadata?.pixelWidth && height == outputMetadata?.pixelHeight &&
+            sourceBitmap != nil && outputBitmap != nil
     }
 
     func setDivider(_ value: Double) {
         divider = min(max(value, 0), 1)
     }
 
-    func setMode(_ new: ComparisonMode) {
-        preferredMode = new
-        applyPreferredMode()
-    }
-
-    private func applyPreferredMode() {
-        dividerUnavailable = preferredMode == .divider && !canUseDivider && !loading
-        mode = preferredMode == .divider && canUseDivider ? .divider : .sideBySide
-    }
-
     func previous() { select(index: selectedIndex - 1) }
     func next() { select(index: selectedIndex + 1) }
 
-    func select(index: Int) {
+    private func select(index: Int) {
         guard pairs.indices.contains(index), index != selectedIndex else { return }
-        releaseHold()
         selectedIndex = index
         load()
     }
 
-    func releaseHold() {
-        holdOriginal = false
-    }
+    func releaseHold() { holdOriginal = false }
 
-    var debugRequestToken: UUID { request }
-    func debugSetImages(source: CGImage?, output: CGImage?,
-                        sourceSize: (Int, Int)?, outputSize: (Int, Int)?) {
-        sourceBitmap = source
-        outputBitmap = output
-        func snapshot(_ url: URL, _ size: (Int, Int)?) -> FileMetadataSnapshot? {
-            guard let size else { return nil }
-            return FileMetadataSnapshot(url: url, formatName: "PNG", byteCount: 120,
-                                        pixelWidth: size.0, pixelHeight: size.1,
-                                        duration: nil, pageCount: nil, frameCount: nil,
-                                        isImage: true)
-        }
-        sourceMetadata = snapshot(self.source, sourceSize)
-        outputMetadata = snapshot(self.output, outputSize)
-        loading = false
-        applyPreferredMode()
-    }
     private var task: Task<Void, Never>?
-    private var request = UUID()
+    private(set) var request = UUID()
     private let previewLoader: @Sendable (URL, URL) async -> ComparisonPairPreview
-
-    convenience init(source: URL, output: URL) {
-        self.init(pairs: [OutputComparison(source: source, output: output)], selectedOutput: output)
-    }
 
     init(pairs: [OutputComparison], selectedOutput: URL? = nil,
          previewLoader: @escaping @Sendable (URL, URL) async -> ComparisonPairPreview = { source, output in
@@ -203,6 +150,7 @@ final class ComparisonModel: ObservableObject {
          }) {
         precondition(!pairs.isEmpty, "对比需要至少一组文件")
         self.pairs = pairs
+        imageBatch = pairs.allSatisfy(ComparisonBatch.isImagePair)
         selectedIndex = selectedOutput.flatMap { selected in pairs.firstIndex { $0.output == selected } } ?? 0
         self.previewLoader = previewLoader
     }
@@ -239,48 +187,33 @@ final class ComparisonModel: ObservableObject {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    func load() {
-        task?.cancel()
-        let token = UUID()
-        request = token
-        releaseHold()
-        sourceMetadata = nil
-        outputMetadata = nil
-        sourceBitmap = nil
-        outputBitmap = nil
-        dividerUnavailable = false
-        loading = !pairs.isEmpty
-        applyPreferredMode()
-        guard !pairs.isEmpty else { task = nil; return }
-        let source = self.source, output = self.output
-        let loader = previewLoader
-        task = Task { [weak self] in
-            let preview = await loader(source, output)
-            guard !Task.isCancelled, let self, self.request == token else { return }
-            self.sourceMetadata = preview.sourceMetadata
-            self.outputMetadata = preview.outputMetadata
-            self.sourceBitmap = preview.sourceImage
-            self.outputBitmap = preview.outputImage
-            self.loading = false
-            self.applyPreferredMode()
-            self.task = nil
-        }
-    }
-
-    func cancel(clearBatch: Bool = false) {
+    private func reset() {
         request = UUID()
         task?.cancel()
         task = nil
         releaseHold()
-        sourceBitmap = nil
-        outputBitmap = nil
-        sourceMetadata = nil
-        outputMetadata = nil
-        loading = false
-        if clearBatch {
-            pairs.removeAll()
-            selectedIndex = 0
+        preview = nil
+    }
+
+    func load() {
+        guard !pairs.isEmpty else { return }
+        reset()
+        task = Task { [weak self, source, output, previewLoader, request] in
+            let pair = await previewLoader(source, output)
+            guard !Task.isCancelled else { return }
+            self?.accept(pair, for: request)
         }
     }
 
+    func accept(_ pair: ComparisonPairPreview, for token: UUID) {
+        guard token == request, !pairs.isEmpty else { return }
+        preview = pair
+        task = nil
+    }
+
+    func cancel() {
+        pairs.removeAll()
+        selectedIndex = 0
+        reset()
+    }
 }

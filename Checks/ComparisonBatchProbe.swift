@@ -8,7 +8,7 @@ enum ComparisonBatchProbe {
     static func run() async -> Int32 {
         let expect = ProbeReport()
         let fm = FileManager.default
-        let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("totori-comparison-batch-\(UUID().uuidString)")
+        let folder = SelfTest.scratch.appendingPathComponent("totori-comparison-batch-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: folder) }
         do {
             try fm.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -48,7 +48,7 @@ enum ComparisonBatchProbe {
                    "中间项显示位置并允许前后导航")
             let unmatched = ComparisonModel(pairs: pairs, selectedOutput: folder.appendingPathComponent("elsewhere/B-output.png"))
             expect(unmatched.selectedIndex == 0, "同名但不同路径的结果不会被误选")
-            unmatched.cancel(clearBatch: true)
+            unmatched.cancel()
             model.load()
             expect(await waitUntil { !model.loading }, "初选图片读取完成")
             expect(model.sourceMetadata?.pixelWidth == 72 && model.outputMetadata?.pixelWidth == 36,
@@ -57,23 +57,23 @@ enum ComparisonBatchProbe {
             expect(await waitUntil { !model.loading }, "上一张读取完成")
             expect(!model.canMovePrevious && model.canMoveNext && model.selectedIndex == 0,
                    "第一张禁用上一张")
-            let atFirst = model.debugRequestToken
+            let atFirst = model.request
             model.previous()
-            expect(model.selectedIndex == 0 && model.debugRequestToken == atFirst,
+            expect(model.selectedIndex == 0 && model.request == atFirst,
                    "第一张越界操作不发起新读取")
-            model.setMode(.divider)
+            model.preferredMode = .divider
             model.fit = false
             model.zoom = 2.25
             model.anchor = CGPoint(x: 0.63, y: 0.47)
             model.setDivider(0.31)
             model.lockOriginal = true
             model.holdOriginal = true
-            let initialToken = model.debugRequestToken
+            let initialToken = model.request
             model.next()
             expect(model.loading && model.sourceBitmap == nil && model.outputBitmap == nil &&
                    model.sourceMetadata == nil && model.outputMetadata == nil,
                    "切换立即清理上一张图片和简介，避免旧内容留在新文件名下")
-            expect(model.debugRequestToken != initialToken && !model.holdOriginal && model.lockOriginal,
+            expect(model.request != initialToken && !model.holdOriginal && model.lockOriginal,
                    "切换更新令牌，释放临时按住状态，保留锁定原图选择")
             expect(await waitUntil { !model.loading }, "不等尺寸图片读取完成")
             expect(model.mode == .sideBySide && model.preferredMode == .divider && model.dividerUnavailable,
@@ -84,7 +84,7 @@ enum ComparisonBatchProbe {
             expect(await waitUntil { !model.loading }, "下一组等尺寸图片读取完成")
             expect(model.mode == .divider && !model.dividerUnavailable && model.lockOriginal,
                    "下一张可对齐时恢复分界偏好，锁定原图仍保持")
-            model.setMode(.sideBySide)
+            model.preferredMode = .sideBySide
             model.fit = true
             model.next()
             expect(await waitUntil { !model.loading }, "缺失结果读取能够结束")
@@ -92,14 +92,14 @@ enum ComparisonBatchProbe {
                    "缺失图片进入可解释的fallback，旧结果不会充当当前预览")
             expect(!model.canMoveNext && model.canMovePrevious && model.positionText == "第 4 / 4 张",
                    "最后一张禁用下一张，并继续允许返回")
-            let atLast = model.debugRequestToken
+            let atLast = model.request
             model.next()
-            expect(model.selectedIndex == 3 && model.debugRequestToken == atLast, "最后一张越界操作不重新读取")
+            expect(model.selectedIndex == 3 && model.request == atLast, "最后一张越界操作不重新读取")
             model.previous()
             expect(await waitUntil { !model.loading }, "从缺失项返回后恢复预览")
             expect(model.hasImagePair && model.mode == .sideBySide && model.preferredMode == .sideBySide && model.fit,
                    "明确改为并排与适应后，后续切换保留该选择")
-            model.cancel(clearBatch: true)
+            model.cancel()
             expect(model.pairs.isEmpty && model.sourceMetadata == nil && model.outputMetadata == nil &&
                    model.sourceBitmap == nil && model.outputBitmap == nil && !model.loading,
                    "关闭清理整个批次、文件简介和bitmap引用")
@@ -130,7 +130,7 @@ enum ComparisonBatchProbe {
             rapid.previous()
             expect(await waitUntil { await pending.contains(b.source) }, "关闭前存在未完成读取")
             rapid.holdOriginal = true
-            rapid.cancel(clearBatch: true)
+            rapid.cancel()
             await pending.finish(b.source, with: bPreview)
             try await Task.sleep(nanoseconds: 30_000_000)
             expect(rapid.pairs.isEmpty && !rapid.loading && !rapid.holdOriginal &&
@@ -140,21 +140,21 @@ enum ComparisonBatchProbe {
             let large = pair("large")
             try writeImage(large.source, width: 5000, height: 80, color: .cyan)
             try writeImage(large.output, width: 5000, height: 80, color: .magenta)
-            let largeModel = ComparisonModel(source: large.source, output: large.output)
+            let largeModel = ComparisonModel(pairs: [large])
             largeModel.load()
             expect(await waitUntil { !largeModel.loading }, "大图预览读取完成")
             expect(largeModel.sourceBitmap?.width == 4096 && largeModel.outputBitmap?.width == 4096 &&
                    largeModel.sourceMetadata?.pixelWidth == 5000 && largeModel.previewIsReduced,
                    "预览保持4096上限，简介和100%定位仍使用原始像素")
-            largeModel.cancel(clearBatch: true)
+            largeModel.cancel()
             let text = folder.appendingPathComponent("result.txt")
             try Data("Totori".utf8).write(to: text)
-            let fallback = ComparisonModel(source: text, output: text)
+            let fallback = ComparisonModel(pairs: [OutputComparison(source: text, output: text)])
             fallback.load()
             expect(await waitUntil { !fallback.loading }, "单对非图片入口读取完成")
             expect(!fallback.hasImageBatch && !fallback.hasImagePair && fallback.sourceMetadata?.isReadable == true,
                    "原有单对非图片fallback保持可用，不伪装成图片批次")
-            fallback.cancel(clearBatch: true)
+            fallback.cancel()
             let after = try originalURLs.map { try Data(contentsOf: $0) }
             expect(after == originals, "全部读取、切换与对比保留原文件字节")
         } catch {
@@ -173,15 +173,7 @@ enum ComparisonBatchProbe {
     }
 
     private static func writeImage(_ url: URL, width: Int, height: Int, color: NSColor) throws {
-        guard let context = CGContext(data: nil, width: width, height: height,
-                                      bitsPerComponent: 8, bytesPerRow: 0,
-                                      space: CGColorSpaceCreateDeviceRGB(),
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
-            throw NSError(domain: "ComparisonBatchProbe", code: 1)
-        }
-        context.setFillColor(color.cgColor)
-        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        guard let image = context.makeImage(),
+        guard let image = ComparisonUIProbe.bitmap(width, height, color),
               let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
             throw NSError(domain: "ComparisonBatchProbe", code: 2)
         }
