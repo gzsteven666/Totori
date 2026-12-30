@@ -330,3 +330,104 @@ check("batch: nonempty work makes bounded progress",
       And(1 <= width, width <= jobs, width <= maximum, width <= cpu), *valid_group)
 check("batch: leave two cores free when possible", cpu - width >= 2, *valid_group, cpu >= 3)
 check("batch: positive width always leaves two cores free", cpu - width >= 2, *valid_group, counterexample=True)
+
+# Source stems are compared in their normalized representation. A canonical suffix
+# is the final " " + a decimal integer >= 2. The constructor is injective since
+# splitting at that last space recovers parent and index. The Swift parser can
+# also conservatively serialize non-canonical numbers such as "002".
+Stem = Datatype("OutputStem")
+Stem.declare("bare", ("identity", IntSort()))
+Stem.declare("numbered", ("parent", Stem), ("suffix", IntSort()))
+Stem = Stem.create()
+left, right = Consts("left_stem right_stem", Stem)
+i, j = Ints("left_index right_index")
+left_path = If(i == 1, left, Stem.numbered(left, i))
+right_path = If(j == 1, right, Stem.numbered(right, j))
+legal = [i >= 1, j >= 1, left != right]
+neighbors = Or(And(Stem.is_numbered(left), Stem.parent(left) == right),
+               And(Stem.is_numbered(right), Stem.parent(right) == left))
+check("filenames: distinct inputs can never collide", left_path != right_path,
+      *legal, i == 2, j == 1, counterexample=True)
+check("filenames: a group excludes intersecting output names", left_path != right_path,
+      *legal, Not(neighbors))
+
+# A directory hint certifies a prefix only under an observed generation with
+# no intervening deletion. Test an arbitrary candidate k below the new cursor.
+k, hint, chosen, old_gen, now_gen = Ints("slot hint chosen old_generation current_generation")
+known, occupied, trusted = (Bool(name) for name in ("known", "occupied_now", "trusted"))
+reuse = And(trusted, old_gen == now_gen)
+start = If(reuse, hint, 2)
+prefix = [k >= 2, hint >= 2, chosen >= start, Implies(k < hint, known),
+          Implies(And(reuse, known), occupied), Implies(And(k >= start, k < chosen), occupied)]
+check("filenames: extending a valid prefix leaves no earlier gap", Implies(k < chosen, occupied), *prefix)
+check("filenames: an unchanged timestamp always implies a valid prefix", Implies(k < chosen, occupied),
+      k == 2, hint == chosen, hint == 4, trusted, old_gen == now_gen, known, Not(occupied), counterexample=True)
+check("filenames: after invalidation scan from first suffix", start == 2, Or(Not(trusted), old_gen != now_gen))
+
+# Main window action, with a settled batch (at most one result per input).
+total, failures, cancelled, ok = Ints("files failures cancelled converted")
+running, selected = Bool("running"), Bool("selected_format")
+recorded = failures + cancelled + ok
+initial = Or(total == 0, recorded == 0)
+coherent = [failures >= 0, cancelled >= 0, ok >= 0, total >= recorded]
+start, again, working, retry, resume, reveal = range(6)
+prior = If(running, working, If(initial, start, If(cancelled > 0, resume,
+           If(failures > 0, retry, If(total - recorded > 0, again, reveal)))))
+current = If(running, working, If(And(Not(initial), cancelled > 0), resume,
+             If(And(Not(initial), failures > 0), retry, If(And(Not(initial), total <= recorded), reveal,
+             If(initial, start, again)))))
+available = And(Not(running), Or(And(total > 0, selected), And(Not(initial),
+                Or(cancelled > 0, failures > 0, total <= recorded))))
+check("tasks: a single control preserves the action", current == prior, *coherent)
+check("tasks: target is required only for new work", available == If(prior == working, False,
+      If(Or(prior == start, prior == again), And(total > 0, selected), True)), *coherent)
+check("tasks: a second resume menu entry is unreachable",
+      Not(And(Not(running), total > 0, recorded > 0, cancelled > 0, current != resume)), *coherent)
+check("tasks: clearing the next target disables retry", Not(available),
+      *coherent, Not(running), Not(selected), failures > 0, counterexample=True)
+
+# Overlapping main-thread callbacks. An animation that finishes after the next
+# launch may close the panel only when the most recent transition is also hide.
+fade, begin, end, callback = Ints("fade new_begin new_end completion")
+overlap = [fade < begin, begin < callback, begin < end]
+want_visible = begin < end
+pending = And(want_visible, callback < end)
+check("progress panel: old completion cannot hide the next task", Not(pending), *overlap, counterexample=True)
+order_out = Not(pending)
+check("progress panel: guard preserves any live task", Not(And(order_out, begin < callback, callback < end)), *overlap)
+
+# A reusable LibreOffice profile is under a nonblocking lock. Busy callers
+# use their own fresh path. Try a clean profile after a failed reuse only.
+exists, busy, primary_ok, fallback_ok = [Bool(s) for s in ("existed", "busy", "shared_ok", "fresh_ok")]
+rerun = And(Not(busy), exists, Not(primary_ok))
+attempts = 1 + If(rerun, 1, 0)
+used_fallback = Or(busy, rerun)
+success = Or(And(Not(busy), primary_ok), And(used_fallback, fallback_ok))
+discard = And(rerun, fallback_ok)
+check("office: at most two attempts, one when occupied", And(attempts <= 2, Implies(busy, attempts == 1)))
+check("office: successful fallback under contention replaces the shared profile",
+      discard, busy, exists, fallback_ok, counterexample=True)
+check("office: only an existing failed profile with a working replacement is removed",
+      Implies(discard, And(exists, Not(busy), Not(primary_ok), success)))
+
+# With inclusive 0.5 ms tolerance both adjacent integer timestamps are eligible
+# for a tie. FFmpeg rounds half a tick away from zero. Model nonnegative PTS,
+# the exact 24000/1001 lattice and integer millisecond output.
+t, frame = Ints("source_ms video_frame")
+residual = frame * 1001 - 24 * t
+projected = (frame * 1001 + 12) / 24
+check("timing: half-ms distance alone suffices", t == projected, t == 500, frame == 12,
+      residual >= -12, residual <= 12, counterexample=True)
+check("timing: asymmetric millisecond interval is exact",
+      (t == projected) == And(residual >= -12, residual < 12), t >= 0, frame >= 0)
+
+# Rotation is same-directory, and the source is a regular file. The filesystem
+# contract here is atomic replace or no change on failure.
+archive_dir, can_move, regular = Bool("archive_is_dir"), Bool("can_move"), Bool("regular_log")
+size, limit = Ints("log_size rotation_limit")
+rotate = And(regular, size >= limit)
+replace = And(rotate, can_move, Not(archive_dir))
+check("log: delete-before-move always preserves a same-named directory",
+      Not(And(rotate, archive_dir)), regular, archive_dir, size == limit, limit > 0, counterexample=True)
+check("log: a directory cannot be replaced by a regular log", Implies(archive_dir, Not(replace)))
+check("log: a sub-limit log is untouched", Not(replace), size >= 0, size < limit)
