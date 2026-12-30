@@ -24,21 +24,21 @@ enum FavoritePreviewProbe {
 
         // 12 点起顺时针
         let center = CGPoint(x: 100, y: 100)
-        let slots = FavoritePreviewGeometry.slots(count: 4, radius: 50, center: center)
-        expect(abs(slots[0].center.x - 100) < 0.001 && slots[0].center.y < 100, "第 1 个在 12 点")
-        expect(slots[1].center.x > 100, "顺时针第 2 个在右侧")
-        expect(slots[2].center.y > 100, "顺时针第 3 个在下方")
-        expect(slots[3].center.x < 100, "顺时针第 4 个在左侧")
+        let slots = PetalGeometry.centers(count: 4, radius: 50, center: center)
+        expect(abs(slots[0].x - 100) < 0.001 && slots[0].y < 100, "第 1 个在 12 点")
+        expect(slots[1].x > 100, "顺时针第 2 个在右侧")
+        expect(slots[2].y > 100, "顺时针第 3 个在下方")
+        expect(slots[3].x < 100, "顺时针第 4 个在左侧")
 
         // 与真实花瓣同源
         let fan = FanModel()
         let items = favorites.map { FanItem.format($0) }
         fan.configure(mode: .convert, items: items, fileCount: 1)
-        let preview = FavoritePreviewGeometry.slots(count: items.count, radius: fan.radius, center: fan.center)
+        let preview = PetalGeometry.centers(count: items.count, radius: fan.radius, center: fan.center)
         var matched = true
         for index in items.indices {
             let real = fan.petalCenter(index)
-            if abs(real.x - preview[index].center.x) > 0.001 || abs(real.y - preview[index].center.y) > 0.001 {
+            if abs(real.x - preview[index].x) > 0.001 || abs(real.y - preview[index].y) > 0.001 {
                 matched = false
             }
         }
@@ -47,8 +47,8 @@ enum FavoritePreviewProbe {
         // 5/6/7 瓣：矩形互不相交且不越界
         let bounds = CGRect(x: 0, y: 0, width: 300, height: 300)
         for count in [5, 6, 7] {
-            let layout = FavoritePreviewGeometry.layout(count: count, side: 300)
-            let rects = FavoritePreviewGeometry.rects(for: layout, side: 300)
+            let layout = PetalGeometry.layout(count: count, side: 300)
+            let rects = layout.rects
             expect(layout.scale == 1, "\(count) 瓣不缩小字号或截短标签")
             var overlapped = false
             for i in rects.indices {
@@ -69,11 +69,11 @@ enum FavoritePreviewProbe {
                 let previewModel = FavoritePreviewModel(kind: kind, favorites: formats)
                 let actualItems = formats.map { FanItem.format($0) } + [.moreFormats(kind)]
                 fan.configure(mode: .convert, items: actualItems, fileCount: 1)
-                let projected = FavoritePreviewGeometry.slots(count: previewModel.count, radius: fan.radius, center: fan.center)
+                let projected = PetalGeometry.centers(count: previewModel.count, radius: fan.radius, center: fan.center)
                 expect(actualItems.indices.allSatisfy { index in
                     let angle = -Double.pi / 2 + Double(index) * 2 * Double.pi / Double(actualItems.count)
                     let expected = CGPoint(x: fan.center.x + fan.radius * cos(angle), y: fan.center.y + fan.radius * sin(angle))
-                    let point = projected[index].center
+                    let point = projected[index]
                     return abs(point.x - expected.x) < 0.001 && abs(point.y - expected.y) < 0.001 &&
                         abs(point.x - fan.petalCenter(index).x) < 0.001 && abs(point.y - fan.petalCenter(index).y) < 0.001
                 }, "\(kind.title)\(commonCount)常用含更多，与实际方向和独立公式一致")

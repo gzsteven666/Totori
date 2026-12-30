@@ -613,10 +613,10 @@ enum Properties {
             let radius = FanModel.radiusFor(items: n)
             let width: CGFloat = n <= 8 ? 110 : (n <= 11 ? 100 : 88)
             let scale = (1 + FanModel.hoverScale(forCount: n)) / 2
-            let slots = FavoritePreviewGeometry.slots(count: n, radius: radius, center: .zero)
+            let slots = PetalGeometry.centers(count: n, radius: radius, center: .zero)
             for i in 0..<n {
                 for j in 0..<i {
-                    let a = slots[i].center, b = slots[j].center
+                    let a = slots[i], b = slots[j]
                     precondition(abs(a.x - b.x) + 1e-8 >= width * scale + 8 ||
                                  abs(a.y - b.y) + 1e-8 >= max(52,width * 0.6) * scale + 8)
                 }

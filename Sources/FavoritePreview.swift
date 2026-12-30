@@ -9,86 +9,47 @@ enum FavoritePreviewMetrics {
     static let padding: CGFloat = 5
 }
 
-/// 与 FanModel.petalCenter 同源的预览几何：12 点起顺时针。
-@MainActor
-enum FavoritePreviewGeometry {
-    struct Slot {
-        let angle: Double
-        let center: CGPoint
-    }
-
-    struct Layout {
-        let slots: [Slot]
-        let petalSize: CGSize
-        let scale: CGFloat
-    }
-
-    static func angle(index: Int, count: Int) -> Double {
-        -Double.pi / 2 + Double(index) * 2 * Double.pi / Double(max(count, 1))
-    }
-
+/// 实际花瓣与预览共用从 12 点顺时针排列的圆周坐标和矩形间距。
+enum PetalGeometry {
     static func point(index: Int, count: Int, radius: CGFloat, center: CGPoint) -> CGPoint {
-        let radians = angle(index: index, count: count)
-        return CGPoint(x: center.x + radius * CGFloat(cos(radians)),
-                       y: center.y + radius * CGFloat(sin(radians)))
+        let angle = -Double.pi / 2 + Double(index) * 2 * .pi / Double(max(count, 1))
+        return CGPoint(x: center.x + radius * CGFloat(cos(angle)), y: center.y + radius * CGFloat(sin(angle)))
     }
 
-    static func slots(count: Int, radius: CGFloat, center: CGPoint) -> [Slot] {
-        guard count > 0 else { return [] }
-        return (0..<count).map { index in
-            Slot(angle: angle(index: index, count: count),
-                 center: point(index: index, count: count, radius: radius, center: center))
-        }
+    static func centers(count: Int, radius: CGFloat, center: CGPoint) -> [CGPoint] {
+        (0..<max(0, count)).map { point(index: $0, count: count, radius: radius, center: center) }
     }
 
-    /// 按花瓣真实矩形求半径：任意两颗的中心距至少让矩形分开
+    /// 单位圆上任意两点，只需水平或垂直的一个间距足够分开矩形。
     static func minimumRadius(count: Int, width: CGFloat, height: CGFloat) -> CGFloat {
         guard count > 1 else { return 0 }
-        let horizontal = width + 8
-        let vertical = height + 8
+        let unit = centers(count: count, radius: 1, center: .zero)
         var radius: CGFloat = 40
-        for a in 0..<count {
-            for b in (a + 1)..<count {
-                let angleA = -Double.pi / 2 + Double(a) * 2 * Double.pi / Double(count)
-                let angleB = -Double.pi / 2 + Double(b) * 2 * Double.pi / Double(count)
-                let dx = CGFloat(abs(cos(angleA) - cos(angleB)))
-                let dy = CGFloat(abs(sin(angleA) - sin(angleB)))
-                let xRadius = dx > 0.0001 ? horizontal / dx : CGFloat.infinity
-                let yRadius = dy > 0.0001 ? vertical / dy : CGFloat.infinity
-                radius = max(radius, min(xRadius, yRadius))
+        for (i, a) in unit.enumerated() {
+            for b in unit.dropFirst(i + 1) {
+                let dx = abs(a.x - b.x), dy = abs(a.y - b.y)
+                let x = dx > 0.0001 ? (width + 8) / dx : .infinity
+                let y = dy > 0.0001 ? (height + 8) / dy : .infinity
+                radius = max(radius, min(x, y))
             }
         }
         return radius
     }
 
-    /// 统一缩放整套布局（花瓣与半径同比），直到矩形互不相交且不越界
-    static func layout(count: Int, side: CGFloat, basePetal: CGSize = FavoritePreviewMetrics.petalSize) -> Layout {
-        let center = CGPoint(x: side / 2, y: side / 2)
-        let margin: CGFloat = 8
+    /// 把预览限制在正方形内。最小比例沿用 55%，小空间优先维持横向边距。
+    static func layout(count: Int, side: CGFloat,
+                       basePetal: CGSize = FavoritePreviewMetrics.petalSize) -> (rects: [CGRect], scale: CGFloat) {
+        let mid = side / 2
         var scale: CGFloat = 1
-        while scale >= 0.55 {
-            let size = CGSize(width: basePetal.width * scale, height: basePetal.height * scale)
-            let radius = minimumRadius(count: count, width: size.width, height: size.height)
-            let maxRadius = min(side / 2 - margin - size.width / 2,
-                                side / 2 - margin - size.height / 2)
-            if radius <= maxRadius {
-                return Layout(slots: slots(count: count, radius: radius, center: center),
-                              petalSize: size, scale: scale)
+        while true {
+            let w = basePetal.width * scale, h = basePetal.height * scale
+            var radius = minimumRadius(count: count, width: w, height: h)
+            if scale == 0.55 { radius = max(20, min(radius, mid - 8 - w / 2)) }
+            if scale == 0.55 || radius <= mid - 8 - max(w, h) / 2 {
+                let points = centers(count: count, radius: radius, center: CGPoint(x: mid, y: mid))
+                return (points.map { CGRect(x: $0.x - w / 2, y: $0.y - h / 2, width: w, height: h) }, scale)
             }
-            scale -= 0.02
-        }
-        let size = CGSize(width: basePetal.width * 0.55, height: basePetal.height * 0.55)
-        let radius = min(minimumRadius(count: count, width: size.width, height: size.height),
-                         side / 2 - margin - size.width / 2)
-        return Layout(slots: slots(count: count, radius: max(20, radius), center: center),
-                      petalSize: size, scale: 0.55)
-    }
-
-    static func rects(for layout: Layout, side: CGFloat) -> [CGRect] {
-        layout.slots.map { slot in
-            CGRect(x: slot.center.x - layout.petalSize.width / 2,
-                   y: slot.center.y - layout.petalSize.height / 2,
-                   width: layout.petalSize.width, height: layout.petalSize.height)
+            scale = max(0.55, scale - 0.02)
         }
     }
 }
@@ -118,7 +79,7 @@ struct FavoritePreviewView: View {
 
     var body: some View {
         let side = FavoritePreviewMetrics.side
-        let layout = FavoritePreviewGeometry.layout(count: model.count, side: side)
+        let layout = PetalGeometry.layout(count: model.count, side: side)
 
         return ZStack {
             Circle()
@@ -132,9 +93,8 @@ struct FavoritePreviewView: View {
                 .font(.system(size: Palette.TypeSize.micro, weight: .medium))
                 .foregroundStyle(Palette.textSecondary)
 
-            ForEach(Array(layout.slots.enumerated()), id: \.offset) { index, slot in
-                petal(index: index, slot: slot, size: layout.petalSize)
-                    .position(slot.center)
+            ForEach(Array(layout.rects.enumerated()), id: \.offset) { index, rect in
+                petal(index: index, size: rect.size).position(x: rect.midX, y: rect.midY)
             }
         }
         .frame(width: side, height: side)
@@ -144,7 +104,7 @@ struct FavoritePreviewView: View {
         .accessibilityIdentifier("favorites.preview")
     }
 
-    private func petal(index: Int, slot: FavoritePreviewGeometry.Slot, size: CGSize) -> some View {
+    private func petal(index: Int, size: CGSize) -> some View {
         let name = index < model.favorites.count ? model.favorites[index].name : "更多"
         let isMore = index >= model.favorites.count
         return HStack(spacing: FavoritePreviewMetrics.gap) {

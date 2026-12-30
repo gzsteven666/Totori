@@ -135,7 +135,7 @@ final class FanModel: ObservableObject {
         if let lastRadius, lastRadius.count == count, lastRadius.scale == scale { return lastRadius.radius }
         let size = petalSize(count)
         // 水平矩形，给其中一片选中放大留出间距。
-        let radius = FavoritePreviewGeometry.minimumRadius(count: count, width: size.width * (1 + scale) / 2,
+        let radius = PetalGeometry.minimumRadius(count: count, width: size.width * (1 + scale) / 2,
                                                           height: size.height * (1 + scale) / 2)
         let result = ceil(max(140, radius))
         lastRadius = (count, scale, result)
@@ -202,7 +202,7 @@ final class FanModel: ObservableObject {
     }
 
     func petalCenter(_ index: Int) -> CGPoint {
-        FavoritePreviewGeometry.point(index: index, count: items.count, radius: radius, center: center)
+        PetalGeometry.point(index: index, count: items.count, radius: radius, center: center)
     }
 
     private func direction(at point: CGPoint) -> Double? {
