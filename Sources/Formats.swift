@@ -45,50 +45,55 @@ struct OutputFormat: Identifiable, Hashable {
 enum FormatCatalog {
     static let all: [OutputFormat] = images + documents + medias + archives
 
-    static let images: [OutputFormat] = [
-        .init(ext: "png",  name: "PNG",   kind: .image, hint: "无损，通用"),
-        .init(ext: "jpg",  name: "JPEG",  kind: .image, hint: "有损，体积小"),
-        .init(ext: "heic", name: "HEIC",  kind: .image, hint: "苹果原生压缩"),
-        .init(ext: "tiff", name: "TIFF",  kind: .image, hint: "打印/归档"),
-        .init(ext: "webp", name: "WebP",  kind: .image, hint: "网页用，体积最小"),
-        .init(ext: "avif", name: "AVIF",  kind: .image, hint: "新一代压缩"),
-        .init(ext: "bmp",  name: "BMP",   kind: .image, hint: "无压缩位图"),
-        .init(ext: "gif",  name: "GIF",   kind: .image, hint: "索引色"),
-        .init(ext: "jp2",  name: "JP2",   kind: .image, hint: "JPEG 2000"),
-        .init(ext: "pdf",  name: "PDF",   kind: .image, hint: "图片封装成单页 PDF"),
+    /// 类型属于整组。PDF、PNG、MP4 等相同后缀在不同组中有各自的用途和标识。
+    private static func catalog(_ kind: FileKind, _ rows: [(String, String, String)]) -> [OutputFormat] {
+        rows.map { OutputFormat(ext: $0.0, name: $0.1, kind: kind, hint: $0.2) }
+    }
+
+    static let images = catalog(.image, [
+        ("png", "PNG", "无损，通用"),
+        ("jpg", "JPEG", "有损，体积小"),
+        ("heic", "HEIC", "苹果原生压缩"),
+        ("tiff", "TIFF", "打印/归档"),
+        ("webp", "WebP", "网页用，体积最小"),
+        ("avif", "AVIF", "新一代压缩"),
+        ("bmp", "BMP", "无压缩位图"),
+        ("gif", "GIF", "索引色"),
+        ("jp2", "JP2", "JPEG 2000"),
+        ("pdf", "PDF", "图片封装成单页 PDF"),
         // 图标：自动补成正方形，打包常用尺寸
-        .init(ext: "ico",  name: "ICO",   kind: .image, hint: "Windows/网站图标，含 16–256 像素"),
-        .init(ext: "icns", name: "ICNS",  kind: .image, hint: "macOS 应用图标，含 16–1024 像素"),
+        ("ico", "ICO", "Windows/网站图标，含 16–256 像素"),
+        ("icns", "ICNS", "macOS 应用图标，含 16–1024 像素"),
         // 只给动图 GIF：转成视频通常小很多
-        .init(ext: "mp4",  name: "MP4",   kind: .image, hint: "动图转视频，体积通常小很多"),
-        .init(ext: "webm", name: "WebM",  kind: .image, hint: "动图转网页视频"),
-    ]
+        ("mp4", "MP4", "动图转视频，体积通常小很多"),
+        ("webm", "WebM", "动图转网页视频"),
+    ])
 
     /// 图片里只给动图 GIF 的视频输出
     static let animatedOnlyImageExts: Set<String> = ["mp4", "webm"]
     /// 图标输出由专门的流程生成（补正方形、打包多尺寸）
     static let iconExts: Set<String> = ["ico", "icns"]
 
-    static let documents: [OutputFormat] = [
-        .init(ext: "pdf",  name: "PDF",   kind: .document, hint: "排版固定"),
-        .init(ext: "html", name: "HTML",  kind: .document, hint: "网页"),
-        .init(ext: "txt",  name: "纯文本", kind: .document, hint: "去掉所有格式"),
-        .init(ext: "rtf",  name: "RTF",   kind: .document, hint: "富文本"),
-        .init(ext: "docx", name: "Word",  kind: .document, hint: ".docx"),
-        .init(ext: "odt",  name: "ODT",   kind: .document, hint: "开放文档"),
-        .init(ext: "epub", name: "EPUB",  kind: .document, hint: "电子书"),
-        .init(ext: "md",   name: "Markdown", kind: .document, hint: "纯文本标记"),
+    static let documents = catalog(.document, [
+        ("pdf", "PDF", "排版固定"),
+        ("html", "HTML", "网页"),
+        ("txt", "纯文本", "去掉所有格式"),
+        ("rtf", "RTF", "富文本"),
+        ("docx", "Word", ".docx"),
+        ("odt", "ODT", "开放文档"),
+        ("epub", "EPUB", "电子书"),
+        ("md", "Markdown", "纯文本标记"),
         // 只给表格输入
-        .init(ext: "xlsx", name: "Excel", kind: .document, hint: ".xlsx 表格"),
-        .init(ext: "ods",  name: "ODS",   kind: .document, hint: "开放表格"),
-        .init(ext: "csv",  name: "CSV",   kind: .document, hint: "逗号分隔，UTF-8；只导出第一个工作表"),
+        ("xlsx", "Excel", ".xlsx 表格"),
+        ("ods", "ODS", "开放表格"),
+        ("csv", "CSV", "逗号分隔，UTF-8；只导出第一个工作表"),
         // 只给演示文稿输入
-        .init(ext: "pptx", name: "PPTX", kind: .document, hint: ".pptx 演示文稿"),
-        .init(ext: "odp",  name: "ODP",   kind: .document, hint: "开放演示文稿"),
+        ("pptx", "PPTX", ".pptx 演示文稿"),
+        ("odp", "ODP", "开放演示文稿"),
         // 逐页图片：PDF 直接渲染，其他文档先转 PDF；多页时每页一张，放进一个文件夹
-        .init(ext: "png",  name: "PNG",   kind: .document, hint: "每页一张图片"),
-        .init(ext: "jpg",  name: "JPEG",  kind: .document, hint: "每页一张图片，体积小"),
-    ]
+        ("png", "PNG", "每页一张图片"),
+        ("jpg", "JPEG", "每页一张图片，体积小"),
+    ])
 
     /// 逐页出图的格式（PDF 直接渲染，其他文档先经 LibreOffice 转成 PDF）
     static let pageImageExts: Set<String> = ["png", "jpg"]
@@ -97,40 +102,40 @@ enum FormatCatalog {
     /// 演示文稿专用的输出
     static let presentationOutputExts: Set<String> = ["pptx", "odp"]
 
-    static let medias: [OutputFormat] = [
-        .init(ext: "mp4",  name: "MP4",   kind: .media, hint: "H.264，兼容时直接换封装"),
+    static let medias = catalog(.media, [
+        ("mp4", "MP4", "H.264，兼容时直接换封装"),
         // ext 只是格式的标识，实际扩展名见 outputExtension
-        .init(ext: "hevc", name: "HEVC", kind: .media, hint: "MP4 · H.265 硬编，同画质体积约小一半"),
-        .init(ext: "mov",  name: "MOV",   kind: .media, hint: "苹果封装，兼容时直接复制"),
-        .init(ext: "prores", name: "ProRes", kind: .media, hint: "MOV · ProRes 422，适合剪辑，体积大"),
-        .init(ext: "mkv",  name: "MKV",   kind: .media, hint: "多音轨及字幕，兼容时直接复制"),
-        .init(ext: "webm", name: "WebM",  kind: .media, hint: "VP9 + Opus"),
-        .init(ext: "avi",  name: "AVI",   kind: .media, hint: "老设备兼容，仅第一音轨，无字幕"),
-        .init(ext: "wmv",  name: "WMV",   kind: .media, hint: "Windows 视频，仅第一音轨，无字幕"),
-        .init(ext: "gif",  name: "GIF",   kind: .media, hint: "动图，无声"),
-        .init(ext: "mp3",  name: "MP3",   kind: .media, hint: "提取音频"),
-        .init(ext: "m4a",  name: "M4A",   kind: .media, hint: "AAC 音频"),
-        .init(ext: "wav",  name: "WAV",   kind: .media, hint: "无损 PCM"),
-        .init(ext: "flac", name: "FLAC",  kind: .media, hint: "无损压缩"),
-        .init(ext: "aiff", name: "AIFF",  kind: .media, hint: "苹果无损"),
-        .init(ext: "ogg",  name: "OGG",   kind: .media, hint: "Opus 封装"),
-        .init(ext: "opus", name: "Opus",  kind: .media, hint: "语音最优"),
-        .init(ext: "wma",  name: "WMA",   kind: .media, hint: "Windows 音频"),
+        ("hevc", "HEVC", "MP4 · H.265 硬编，同画质体积约小一半"),
+        ("mov", "MOV", "苹果封装，兼容时直接复制"),
+        ("prores", "ProRes", "MOV · ProRes 422，适合剪辑，体积大"),
+        ("mkv", "MKV", "多音轨及字幕，兼容时直接复制"),
+        ("webm", "WebM", "VP9 + Opus"),
+        ("avi", "AVI", "老设备兼容，仅第一音轨，无字幕"),
+        ("wmv", "WMV", "Windows 视频，仅第一音轨，无字幕"),
+        ("gif", "GIF", "动图，无声"),
+        ("mp3", "MP3", "提取音频"),
+        ("m4a", "M4A", "AAC 音频"),
+        ("wav", "WAV", "无损 PCM"),
+        ("flac", "FLAC", "无损压缩"),
+        ("aiff", "AIFF", "苹果无损"),
+        ("ogg", "OGG", "Opus 封装"),
+        ("opus", "Opus", "语音最优"),
+        ("wma", "WMA", "Windows 音频"),
         // 视频截一帧代表画面
-        .init(ext: "png",  name: "封面PNG", kind: .media, hint: "截取一帧代表画面"),
-        .init(ext: "jpg",  name: "封面JPG", kind: .media, hint: "截取一帧代表画面"),
-    ]
+        ("png", "封面PNG", "截取一帧代表画面"),
+        ("jpg", "封面JPG", "截取一帧代表画面"),
+    ])
 
     /// 输入还可以是 AAC、CAF 等格式。输出只取编码器实际提供的子集，顺序以格式目录为准。
     private static let audioOutputs = medias.filter { audioExts.contains($0.ext) }
     static let audioOutputExts = Set(audioOutputs.map(\.ext))
 
-    static let archives: [OutputFormat] = [
-        .init(ext: "extract", name: "解压", kind: .archive, hint: "解出到同名文件夹；单个压缩文件直接还原"),
-        .init(ext: "repack", name: "ZIP", kind: .archive, hint: "解开后重新打包成 ZIP"),
-        .init(ext: "tgz",  name: "TAR.GZ", kind: .archive, hint: "解开后重新打包成 tar.gz"),
-        .init(ext: "zip",  name: "外层ZIP", kind: .archive, hint: "原文件整个装进 ZIP，不解包"),
-    ]
+    static let archives = catalog(.archive, [
+        ("extract", "解压", "解出到同名文件夹；单个压缩文件直接还原"),
+        ("repack", "ZIP", "解开后重新打包成 ZIP"),
+        ("tgz", "TAR.GZ", "解开后重新打包成 tar.gz"),
+        ("zip", "外层ZIP", "原文件整个装进 ZIP，不解包"),
+    ])
 
     static func formats(for kind: FileKind) -> [OutputFormat] {
         switch kind {
@@ -186,54 +191,53 @@ enum FormatCatalog {
         return outputs(for: source, ext: ext, kind: kind(of: source, ext: ext))
     }
 
-    private static let stillImages = images.filter {
-        !animatedOnlyImageExts.contains($0.ext) && canWriteImage($0.ext)
-    }
-    private static let animatedImages = images.filter {
-        animatedOnlyImageExts.contains($0.ext) || canWriteImage($0.ext)
+    static func compressionFormat(for source: URL) -> OutputFormat? {
+        let ext = effectiveExtension(of: source)
+        let target = ["jpeg": "jpg", "tif": "tiff"][ext] ?? ext
+        return formats(for: kind(of: source, ext: ext)).first { $0.ext == target }
     }
 
+    private static let animatedImages = images.filter { animatedOnlyImageExts.contains($0.ext) || canWriteImage($0.ext) }
+    private static let stillImages = animatedImages.filter { !animatedOnlyImageExts.contains($0.ext) }
+
     private static func outputs(for source: URL, ext: String, kind: FileKind) -> [OutputFormat] {
-        let candidates: [OutputFormat]
         switch kind {
         case .document:
             if ext == "pdf" {
                 // LibreOffice 只能把 PDF 当绘图打开，只有 HTML 能导；文字和逐页图片由系统 PDF 渲染完成
-                candidates = documents.filter { ["html", "txt", "png", "jpg"].contains($0.ext) }
+                return documents.filter { ["html", "txt", "png", "jpg"].contains($0.ext) }
             } else if spreadsheetExts.contains(ext) || presentationExts.contains(ext) {
                 let family = spreadsheetExts.contains(ext) ? spreadsheetOutputExts : presentationOutputExts
                 let allowed = family.union(pageImageExts).union(["pdf", "html"])
-                candidates = documents.filter { allowed.contains($0.ext) && $0.ext != ext }
+                return documents.filter { allowed.contains($0.ext) && $0.ext != ext }
             } else if tabularTextExts.contains(ext) {
                 // csv/tsv 既能当文字导出，也能存成真正的表格
-                candidates = documents.filter {
+                return documents.filter {
                     !["epub", "md"].contains($0.ext) && !presentationOutputExts.contains($0.ext) && $0.ext != ext
                 }
             } else if ext == "svg" {
-                candidates = documents.filter { ["pdf", "png", "jpg"].contains($0.ext) }
+                return documents.filter { ["pdf", "png", "jpg"].contains($0.ext) }
             } else {
-                candidates = documents.filter {
+                return documents.filter {
                     !spreadsheetOutputExts.contains($0.ext) && !presentationOutputExts.contains($0.ext)
                 }
             }
         case .media:
             // 纯音频没有视频流，输出视频或 GIF 只会失败或得到无画面的文件
-            candidates = audioExts.contains(ext) ? audioOutputs : medias
+            return audioExts.contains(ext) ? audioOutputs : medias
         case .image:
             return ext == "gif" && isAnimated(source) ? animatedImages : stillImages
         case .archive:
-            let tarball = ["tgz"].contains(ext) || source.lastPathComponent.lowercased().hasSuffix(".tar.gz")
-            candidates = archives.filter { format in
+            let tarball = ext == "tgz" || source.lastPathComponent.lowercased().hasSuffix(".tar.gz")
+            return archives.filter { format in
                 switch format.ext {
                 case "repack": return ext != "zip"          // ZIP 重新打包成 ZIP 没有意义
                 case "tgz": return !tarball
                 default: return true
                 }
             }
-        default:
-            candidates = formats(for: kind)
+        case .unknown: return []
         }
-        return candidates
     }
 
     /// 一批同类文件共同支持的输出格式（交集）。`sources` 为空时返回该类型的全部格式。

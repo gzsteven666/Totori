@@ -114,7 +114,7 @@ enum ProbeFixtures {
                                     "-c:a", "libmp3lame", dir.appendingPathComponent("09-音频样本.mp3").path])
     }
 
-    private static func writeImage(_ url: URL, type: UTType, width: Int, height: Int, orientation: Int?) {
+    static func writeImage(_ url: URL, type: UTType, width: Int, height: Int, orientation: Int?) {
         guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }

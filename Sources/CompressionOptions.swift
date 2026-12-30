@@ -60,8 +60,9 @@ enum CompressionPanel {
 
     static func present(urls: [URL]) {
         guard let first = urls.first else { return }
-        let format = FormatCatalog.all.first { $0.ext == first.pathExtension.lowercased() }
-        guard let format else { return Feedback.alert("这种格式不支持压缩") }
+        guard let format = FormatCatalog.compressionFormat(for: first) else {
+            return Feedback.alert("这种格式不支持压缩")
+        }
         let content = CompressionPanelView(format: format, onStart: { preset in
             panel.hide()
             ConversionRunner.run(urls: urls, plan: .init(format: format, options: .make(preset), compress: true))

@@ -1,5 +1,6 @@
 import AppKit
 import ImageIO
+import UniformTypeIdentifiers
 
 /// 确定性生成输入，失败时报告可直接重放的参数。只写入本次创建的临时目录。
 @MainActor
@@ -31,6 +32,28 @@ enum Properties {
     }
 
     static func catalog(_ root: URL) throws {
+        let all = FormatCatalog.all
+        precondition(Set(all.map(\.id)).count == all.count)
+        for kind in FileKind.allCases {
+            precondition(FormatCatalog.formats(for: kind).allSatisfy { $0.kind == kind })
+        }
+        for (name, id) in [("a.JPEG","image.jpg"), ("a.jPg","image.jpg"), ("a.TiF","image.tiff"),
+                           ("a.TIFF","image.tiff"), ("a.mp4","media.mp4"), ("a.webm","media.webm")] {
+            let selected = FormatCatalog.compressionFormat(for: root.appendingPathComponent(name))
+            precondition(selected?.id == id)
+        }
+        for (ext, type) in [("JPEG", UTType.jpeg), ("TiF", UTType.tiff)] {
+            let url = root.appendingPathComponent("压缩别名." + ext)
+            ProbeFixtures.writeImage(url, type: type, width: 2048, height: 1024, orientation: nil)
+            let original = try ProbeFixtures.digest(url)
+            let plan = ConversionPlan(format: FormatCatalog.compressionFormat(for: url)!, options: .make(.smaller), compress: true)
+            let result = plan.batch([url])[0]
+            guard try original == ProbeFixtures.digest(url) else { throw ConversionError.failed("压缩改写源文件") }
+            if let output = result.output {
+                precondition(output.pathExtension == plan.format.ext && Engine.fileSize(output) < Engine.fileSize(url))
+                precondition(Engine.imagePixelSize(output) == CGSize(width: 1600, height: 800))
+            } else { precondition(result.outcome == .keptOriginal) }
+        }
         let model = AppModel()
         let names = ["a.jpg","b.PNG","c.gif","d.pdf","e.docx","f.xlsx","g.ODS","h.odp","i.ppt",
                      "j.csv","k.svg","l.mp3","m.mov","n.zip","o.gz","p.tar.gz","q.tgz","r.ts","s","t.gif"]

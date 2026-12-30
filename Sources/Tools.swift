@@ -215,10 +215,11 @@ enum ToolRunner {
             return [try sips(url, ["-r", "90"], suffix: "-旋转")]
         case .stripMetadata, .toPDF:
             let strip = tool == .stripMetadata
+            let catalog = strip ? FormatCatalog.images : FormatCatalog.formats(for: FormatCatalog.kind(of: url))
             let ext = strip ? url.pathExtension.lowercased() : "pdf"
             let fallback = strip ? "png" : "pdf"
-            guard let format = FormatCatalog.all.first(where: { $0.ext == ext && (!strip || $0.kind == .image) })
-                    ?? FormatCatalog.all.first(where: { $0.ext == fallback }) else {
+            guard let format = catalog.first(where: { $0.ext == ext })
+                    ?? FormatCatalog.images.first(where: { $0.ext == fallback }) else {
                 throw ConversionError.unsupported(strip ? "不支持的图片格式" : "没有 PDF 目标")
             }
             return [try ConversionPlan(format: format, stripMetadata: strip).convert(url)]
